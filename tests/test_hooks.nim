@@ -91,7 +91,7 @@ suite "hooks":
     expect ValueError:
       discard buggy.tryExecute(@[])
 
-  test "group without run executes":
+  test "group without run shows help":
     let
       root = newCommand("app")
       sub = newCommand("sub")
@@ -154,6 +154,7 @@ suite "hooks":
 
   test "Result on pre and persistent post":
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.setPreRun proc(args: seq[string]): Result[void, string] =
       err("from pre")
     check root.tryExecute(@[]).error.msg == "from pre"

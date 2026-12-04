@@ -119,6 +119,7 @@ suite "error messages":
   test "child fields readable via $":
     var port = 0
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("port", port, required = true)
     root.argLimit = exact(2)
     let missing = root.tryExecute(@[])

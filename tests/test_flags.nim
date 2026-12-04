@@ -57,6 +57,7 @@ suite "value policy":
   test "required int: empty raw - parse error, absent - MissingFlagError":
     var port = 5
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("port", port, aliases = @["p"], required = true)
     let missing = root.tryExecute(@[])
     check missing.isErr
@@ -109,6 +110,7 @@ suite "value policy":
   test "required string can be empty":
     var name = "preset"
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("name", name, required = true)
     check root.tryExecute(@["--name="]).isOk
     check name == ""
@@ -147,24 +149,25 @@ suite "value policy":
     check root.tryExecute(@["--verbose=no"]).isOk
     check verbose == false
 
-  test "seq repeat appends one token, absent substitutes list default":
+  test "seq first mention replaces, later mentions append":
     var tags = @["keep"]
     let root = newCommand("app")
     root.addFlag("tag", tags, default = some(@["d"]))
     check root.tryExecute(@[]).isOk
     check tags == @["d"]
     check root.tryExecute(@["--tag", "a", "--tag", "b"]).isOk
-    check tags == @["d", "a", "b"]
+    check tags == @["a", "b"]
     check root.tryExecute(@["--tag=a,b"]).isOk
-    check tags == @["d", "a", "b", "a,b"]
+    check tags == @["a,b"]
     check root.tryExecute(@["--tag="]).isOk
-    check tags[^1] == ""
+    check tags == @[""]
 
   test "required seq and empty int element":
     var
       names: seq[string]
       nums: seq[int]
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("name", names, required = true)
     root.addFlag("n", nums)
     check root.tryExecute(@[]).error of MissingFlagError
@@ -206,6 +209,7 @@ suite "value policy":
       need = some("keep")
       port = some(1)
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("need", need, required = true)
     root.addFlag("port", port, default = some(9))
     let missing = root.tryExecute(@[])
@@ -227,14 +231,62 @@ suite "value policy":
     check other.tryExecute(@["--n="]).error of ParsingFlagError
     check bare == some(4)
 
-  test "seq without default remains as was":
+  test "seq without default remains as was until mentioned":
     var tags = @["keep"]
     let root = newCommand("app")
     root.addFlag("tag", tags)
     check root.tryExecute(@[]).isOk
     check tags == @["keep"]
     check root.tryExecute(@["--tag", "a"]).isOk
-    check tags == @["keep", "a"]
+    check tags == @["a"]
+    check root.tryExecute(@[]).isOk
+    check tags == @["a"]
+    check root.tryExecute(@["--tag", "b"]).isOk
+    check tags == @["b"]
+
+  test "sep first mention replaces and a bad element keeps the old list":
+    var
+      only = @["keep"]
+      nums = @[9]
+    let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
+    root.addFlag("only", only, sep = some(','))
+    root.addFlag("n", nums, sep = some(','))
+    check root.tryExecute(@["--only=a,b", "--only=c"]).isOk
+    check only == @["a", "b", "c"]
+    check root.tryExecute(@["--only="]).isOk
+    check only.len == 0
+    let bad = root.tryExecute(@["--n=1,x"])
+    check bad.error of ParsingFlagError
+    check (ref ParsingFlagError)(bad.error).raw == "x"
+    check nums == @[9]
+
+  test "required seq is satisfied by an empty mention":
+    var
+      names: seq[string]
+      only = @["keep"]
+    let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
+    root.addFlag("name", names, required = true)
+    root.addFlag("only", only, sep = some(','), required = true)
+    check root.tryExecute(@[]).error of MissingFlagError
+    check root.tryExecute(@["--name=", "--only="]).isOk
+    check names == @[""]
+    check only.len == 0
+
+  test "persistent seq resets on the first mention then appends":
+    var tags = @["keep"]
+    let
+      root = newCommand("app")
+      sub = newCommand("sub")
+    root.addFlag("tag", tags, persistent = true)
+    root.add sub
+    sub.setRun proc(args: seq[string]) = discard
+    check root.tryExecute(@["--tag", "a", "sub", "--tag", "b"]).isOk
+    check tags == @["a", "b"]
+    tags = @["keep"]
+    check root.tryExecute(@["--tag", "a", "sub"]).isOk
+    check tags == @["a"]
 
 suite "persistent":
   test "parent flag visible to children and writes to same variable":

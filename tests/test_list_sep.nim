@@ -24,7 +24,7 @@ suite "list separator":
     check root.tryExecute(@["--only=a,,b,"]).isOk
     check only == @["a", "b"]
     check root.tryExecute(@["--only="]).isOk
-    check only == @["a", "b"]
+    check only.len == 0
 
   test "typed elements, error names the flag and the bad segment":
     var nums: seq[int]
