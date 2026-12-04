@@ -185,7 +185,7 @@ suite "unknown command":
     check (ref UnknownCommandError)(failed.error).command == "mid"
     check (ref UnknownCommandError)(failed.error).available == @["leaf"]
 
-  test "parent with run handler or leaf keeps positionals":
+  test "parent with run handler keeps positionals":
     var seen: seq[string]
     let
       root = newCommand("app")
@@ -195,8 +195,18 @@ suite "unknown command":
       seen = args
     check root.tryExecute(@["bogus"]).isOk
     check seen == @["bogus"]
+    var coded: seq[string]
+    let intParent = newCommand("p")
+    intParent.add newCommand("c")
+    intParent.setRun proc(args: seq[string]): int =
+      coded = args
+      3
+    check intParent.tryExecute(@["bogus"]).isOk
+    check coded == @["bogus"]
+    check intParent.executeCode(@["bogus"]) == 3
     let plain = newCommand("plain")
-    check plain.tryExecute(@["word"]).isOk
+    check plain.parse(@["word"]).wantsHelp
+    check plain.executeCode(@["word"]) == 0
 
   test "unknown command does not run hooks":
     var ran = false

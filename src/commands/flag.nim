@@ -31,7 +31,11 @@ type
     defaultText*: string
       ## Дефолт для help; пусто, если дефолта нет или его нельзя показать.
       ## Default for help; empty when there is none or it cannot be shown.
-    onValue*: proc(raw: string) {.closure.}
+    onValue*: proc(raw: string; first: bool) {.closure.}
+      ## `first` — первое упоминание флага в этом `parse`. Скаляр его
+      ## игнорирует. Список на первом упоминании заменяет значение.
+      ## `first` is the first mention of the flag in this `parse`. A scalar
+      ## ignores it. A list replaces its value on the first mention.
     onAbsent*: proc() {.closure.}
 
   FlagSet* = object
@@ -101,16 +105,19 @@ proc len*(s: FlagSet): int =
 proc takesValue*(s: FlagSet, i: int): bool =
   s.flags[i].takesValue
 
+proc required*(s: FlagSet, i: int): bool =
+  s.flags[i].required
+
 proc longName*(s: FlagSet, i: int): string =
   ## Каноническое имя, без ведущих дефисов.
   ## Canonical name, without leading dashes.
   s.flags[i].name
 
-proc invokeValue*(s: FlagSet, i: int, raw: string) =
+proc invokeValue*(s: FlagSet, i: int, raw: string, first: bool) =
   ## Замыкание копируется как ref и живёт дольше временной копии `Flag`.
   ## The closure is copied as a ref and outlives the temporary `Flag` copy.
   let fn = s.flags[i].onValue
-  fn(raw)
+  fn(raw, first)
 
 proc invokeAbsent*(s: FlagSet, i: int) =
   let fn = s.flags[i].onAbsent

@@ -175,17 +175,40 @@ suite "help request":
     check both.help
     check both.version == false
 
-  test "bare parent without run shows help, others do not":
+  test "unrunnable command wants help":
     let theme = sample()
     check theme.parse(@[]).help == false
     check theme.parse(@[]).wantsHelp
     theme.setRun proc(args: seq[string]) = discard
     check not theme.parse(@[]).wantsHelp
     let leaf = newCommand("leaf")
-    check not leaf.parse(@[]).wantsHelp
+    check leaf.parse(@[]).wantsHelp
+    check leaf.parse(@["x"]).wantsHelp
     let parent = newCommand("p")
     parent.add newCommand("c")
     check not parent.parse(@["x"]).wantsHelp
+    let failed = parent.tryExecute(@["x"])
+    check failed.error of UnknownCommandError
+    check (ref UnknownCommandError)(failed.error).word == "x"
+
+  test "required flag does not block help of an unrunnable command":
+    var
+      ran = false
+      need = 0
+    let parent = newCommand("p")
+    parent.add newCommand("c")
+    parent.addFlag("need", need, required = true)
+    parent.setPreRun proc(args: seq[string]) =
+      ran = true
+    check parent.tryExecute(@[]).isOk
+    check ran == false
+    let leaf = newCommand("leaf")
+    leaf.addFlag("need", need, required = true)
+    check leaf.tryExecute(@["x"]).isOk
+    let runnable = newCommand("run")
+    runnable.setRun proc(args: seq[string]) = discard
+    runnable.addFlag("need", need, required = true)
+    check runnable.tryExecute(@[]).error of MissingFlagError
 
 suite "flag hints":
   test "argHint for enum lists the values":
@@ -259,3 +282,96 @@ suite "help in a process":
     check r.code == 0
     check r.stdout == "demo 1.2.3\n"
     check runDemo(bin, ["-V"]).stdout == "demo 1.2.3\n"
+
+  test "bool forms of help and version":
+    let fineHelp = lines([
+      "print fine", "",
+      "Usage:", "  demo fine [flags]", "",
+      "Flags:",
+      "  -h, --help  show this help",
+    ])
+    let off = runDemo(bin, ["fine", "--help=false"])
+    check off.code == 0
+    check off.stdout == "fine\n"
+    check off.stderr == ""
+    let on = runDemo(bin, ["fine", "--help=true"])
+    check on.code == 0
+    check on.stdout == fineHelp
+    let bad = runDemo(bin, ["fine", "--help=maybe"])
+    check bad.code == 2
+    check "Error parsing flag --help from 'maybe'" in bad.stderr
+    let skipVer = runDemo(bin, ["--version=false", "fine"])
+    check skipVer.code == 0
+    check skipVer.stdout == "fine\n"
+    check skipVer.stderr == ""
+    let ver = runDemo(bin, ["--version=true"])
+    check ver.code == 0
+    check ver.stdout == "demo 1.2.3\n"
+    let badVer = runDemo(bin, ["--version=maybe"])
+    check badVer.code == 2
+    check "Error parsing flag --version from 'maybe'" in badVer.stderr
+
+proc buildNoRun(): string =
+  let
+    outDir = getTempDir() / "nimbra-norun"
+    bin = outDir / "no_run_app"
+  createDir(outDir)
+  let cmd = quoteShellCommand([
+    getCurrentCompilerExe(), "c", "--hints:off", "--verbosity:0",
+    "--path:" & (root / "src"), "--nimcache:" & (outDir / "cache-norun"),
+    "-o:" & bin, root / "tests" / "no_run_app.nim",
+  ])
+  let (output, code) = execCmdEx(cmd)
+  if code != 0:
+    echo output
+  doAssert code == 0
+  bin
+
+suite "unrunnable command in a process":
+  let bin = buildNoRun()
+  const
+    appHelp = lines([
+      "app help", "",
+      "Usage:", "  app <command> [flags]", "",
+      "Commands:",
+      "  leaf   leaf help",
+      "  group  group help",
+      "  run    run help", "",
+      "Flags:",
+      "  -h, --help  show this help",
+    ])
+    leafHelp = lines([
+      "leaf help", "",
+      "Usage:", "  app leaf [flags]", "",
+      "Flags:",
+      "  -h, --help  show this help",
+    ])
+    groupHelp = lines([
+      "group help", "",
+      "Usage:", "  app group <command> [flags]", "",
+      "Commands:",
+      "  real  real help", "",
+      "Flags:",
+      "  -h, --help  show this help",
+    ])
+
+  test "bare root, leaf and group print help":
+    let bare = runDemo(bin, [])
+    check bare.code == 0
+    check bare.stderr == ""
+    check bare.stdout == appHelp
+    check runDemo(bin, ["leaf"]).stdout == leafHelp
+    check runDemo(bin, ["leaf", "x"]).stdout == leafHelp
+    check runDemo(bin, ["leaf", "x"]).code == 0
+    check runDemo(bin, ["group"]).stdout == groupHelp
+
+  test "unknown child is still an error, runnable child runs":
+    let unknown = runDemo(bin, ["group", "nope"])
+    check unknown.code == 2
+    check unknown.stdout == ""
+    check unknown.stderr ==
+      "app: error: unknown command 'nope' for 'group'; available: real\n"
+    let ran = runDemo(bin, ["run"])
+    check ran.code == 0
+    check ran.stdout == "ran\n"
+    check ran.stderr == ""
