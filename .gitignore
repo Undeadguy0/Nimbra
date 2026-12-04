@@ -9,3 +9,8 @@ tests/*
 examples/*/src/*
 !examples/*/src/*.nim
 nimcache/
+
+# Локальные ТЗ / local tech specs
+.techspec
+.techspec/
+*.techspec
