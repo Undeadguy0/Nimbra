@@ -20,6 +20,7 @@ code.setRun proc(args: seq[string]): int =
 fine.setRun proc(args: seq[string]) =
   echo "fine"
 need.addFlag("n", n, short = some('n'), required = true)
+need.setRun proc(args: seq[string]) = discard
 root.add boom
 root.add code
 root.add need

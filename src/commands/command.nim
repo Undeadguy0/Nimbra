@@ -282,9 +282,10 @@ proc addFlag*[T: CliValue](
     # A closure cannot capture a var parameter, so the address is stored.
     # See "Variable lifetime" in the module doc.
     slot = addr output
-  let onValue = proc(raw: string) =
+  let onValue = proc(raw: string, first: bool) =
     # Пустая строка — законное значение строкового флага, не «нет значения».
     # An empty string is a real value of a string flag, not "no value".
+    discard first
     when T is string:
       const emptyIsValue = true
     else:
@@ -341,16 +342,19 @@ proc addFlag*[T: CliValue](
     persistent = false,
     sep: Option[char] = none(char),
 ) =
-  ## Повтор флага дописывает элементы. Без `sep` каждое упоминание — один
-  ## элемент, и пустой raw — raw элемента, не повод подставить дефолт списка.
-  ## С `sep` значение режется по разделителю (`--only a,b`), пустые
-  ## сегменты пропускаются, пустое значение не добавляет ничего. В
-  ## `ParsingFlagError.raw` попадает сегмент, а не весь токен.
-  ## Each repeat appends elements. Without `sep` each mention is one element,
-  ## and an empty raw is that element's raw, not a reason to substitute the
-  ## list default. With `sep` the value is split on the separator
-  ## (`--only a,b`), empty segments are skipped, an empty value adds nothing.
-  ## `ParsingFlagError.raw` carries the segment, not the whole token.
+  ## Первое упоминание в одном `parse` заменяет текущее значение и отбрасывает
+  ## default. Следующие дописывают. Между вызовами накопления нет. Без `sep`
+  ## каждое упоминание — один элемент, пустой raw — элемент `""`. С `sep`
+  ## значение режется (`--only a,b`), пустые сегменты пропускаются, пустое
+  ## значение очищает список на первом упоминании. Ошибка разбора переменную
+  ## не меняет. В `ParsingFlagError.raw` попадает сегмент, а не весь токен.
+  ## The first mention in one `parse` replaces the current value and drops the
+  ## default. Later mentions append. Nothing accumulates across calls. Without
+  ## `sep` each mention is one element, and an empty raw is the element `""`.
+  ## With `sep` the value is split (`--only a,b`), empty segments are skipped,
+  ## and an empty value clears the list on the first mention. A parse error
+  ## leaves the variable unchanged. `ParsingFlagError.raw` carries the segment,
+  ## not the whole token.
   mixin argHint
   guardPolicy(name, required, default.isSome, false)
   let
@@ -359,13 +363,13 @@ proc addFlag*[T: CliValue](
     must = required
     slot = addr output
   let splitter = sep
-  let onValue = proc(raw: string) =
+  let onValue = proc(raw: string, first: bool) =
+    var parsed: seq[T]
     if splitter.isNone:
       stamp(canonical, raw):
         mixin fromString
-        slot[].add fromString(T, raw)
+        parsed.add fromString(T, raw)
     else:
-      var parsed: seq[T]
       for segment in raw.split(splitter.get):
         if segment.len == 0:
           continue
@@ -375,6 +379,9 @@ proc addFlag*[T: CliValue](
         stamp(canonical, raw):
           mixin fromString
           parsed.add fromString(T, raw)
+    if first:
+      slot[] = parsed
+    else:
       slot[].add parsed
   let onAbsent = proc() =
     if fallback.isSome:
@@ -418,7 +425,8 @@ proc addFlag*[T: CliValue](
     fallback = default
     must = required
     slot = addr output
-  let onValue = proc(raw: string) =
+  let onValue = proc(raw: string, first: bool) =
+    discard first
     when T is string:
       const emptyIsValue = true
     else:
@@ -530,26 +538,59 @@ proc skipFlag(cmd: Command, tokens: seq[string], i: var int): bool =
     inc i
   true
 
-proc isHelpToken(cmd: Command, tok: string): bool =
-  ## `--help` и `-h`, пока команда не занимает эти имена сама.
-  ## `--help` and `-h`, unless the command takes these names itself.
-  (tok == "--help" and cmd.flags.findLong("help").isNone) or
-    (tok == "-h" and cmd.flags.findShort('h').isNone)
+proc autoHelpLong(cmd: Command): bool =
+  cmd.flags.findLong("help").isNone
 
-proc isVersionToken(root, cmd: Command, tok: string): bool =
-  ## Только у корня с заданной версией.
-  ## Only on a root that has a version.
-  if cmd != root or root.version.len == 0:
+proc autoHelpShort(cmd: Command): bool =
+  cmd.flags.findShort('h').isNone
+
+proc autoVersionLong(root, cmd: Command): bool =
+  ## Version есть только у корня с непустой версией и без своего флага.
+  ## Version exists only on a root with a version and without its own flag.
+  cmd == root and root.version.len > 0 and cmd.flags.findLong("version").isNone
+
+proc autoVersionShort(root, cmd: Command): bool =
+  cmd == root and root.version.len > 0 and cmd.flags.findShort('V').isNone
+
+proc autoBool(flagName, raw: string, hasEq: bool): bool =
+  ## То же правило, что у bool-флага: без `=` — true, пустое `=` — false,
+  ## иначе `fromString(bool)`. `isShort` не ставим: `flag` — длинное имя,
+  ## а короткая форма с `isShort` печаталась бы как `-help`.
+  ## Same rule as a bool flag: no `=` means true, an empty `=` means false,
+  ## otherwise `fromString(bool)`. `isShort` stays false: `flag` is the long
+  ## name, and a short form with `isShort` would print as `-help`.
+  if not hasEq:
+    return true
+  if raw.len == 0:
     return false
-  (tok == "--version" and cmd.flags.findLong("version").isNone) or
-    (tok == "-V" and cmd.flags.findShort('V').isNone)
+  try:
+    fromString(bool, raw)
+  except ParsingFlagError as e:
+    e.flag = flagName
+    e.raw = raw
+    e.isShort = false
+    raise e
+
+proc acceptValue(cmd: Command, idx: int, raw: string, seen: var seq[bool]) =
+  let first = not seen[idx]
+  seen[idx] = true
+  cmd.flags.invokeValue(idx, raw, first)
 
 proc parseLong(
-    cmd: Command, tok: string, tokens: seq[string], i: var int, seen: var seq[bool]
+    root, cmd: Command, tok: string, tokens: seq[string], i: var int,
+    seen: var seq[bool]
 ) =
   var (key, raw, hasEq) = splitLong(tok)
   if key.len == 0:
     unknownFlag("", tok)
+  if key == "help" and autoHelpLong(cmd):
+    discard autoBool("help", raw, hasEq)
+    inc i
+    return
+  if key == "version" and autoVersionLong(root, cmd):
+    discard autoBool("version", raw, hasEq)
+    inc i
+    return
   let idxOpt = cmd.flags.findLong(key)
   if idxOpt.isNone:
     unknownFlag(key, tok)
@@ -561,27 +602,42 @@ proc parseLong(
   else:
     if not hasEq:
       raw = "true"
-  seen[idx] = true
-  cmd.flags.invokeValue(idx, raw)
+  acceptValue(cmd, idx, raw, seen)
   inc i
 
 proc parseShort(
-    cmd: Command, tok: string, tokens: seq[string], i: var int, seen: var seq[bool]
+    root, cmd: Command, tok: string, tokens: seq[string], i: var int,
+    seen: var seq[bool]
 ) =
   ## `-abc` — кластер. Флаг со значением забирает остаток кластера
   ## (`-p80`, `-p=80`) или следующий токен. Bool принимает `-v=false`.
+  ## Авто `-h`/`-V` здесь no-op: истинное значение уже ушло из pre-scan.
   ## `-abc` is a cluster. A value flag takes the rest of the cluster
   ## (`-p80`, `-p=80`) or the next token. A bool accepts `-v=false`.
+  ## Auto `-h`/`-V` are a no-op here: a true value already returned from
+  ## the pre-scan.
   let cluster = tok[1 .. ^1]
   var k = 0
   while k < cluster.len:
     let ch = cluster[k]
+    let hasEq = k + 1 < cluster.len and cluster[k + 1] == '='
+    if ch == 'h' and autoHelpShort(cmd):
+      if hasEq:
+        discard autoBool("help", cluster[k + 2 .. ^1], true)
+        break
+      inc k
+      continue
+    if ch == 'V' and autoVersionShort(root, cmd):
+      if hasEq:
+        discard autoBool("version", cluster[k + 2 .. ^1], true)
+        break
+      inc k
+      continue
     let idxOpt = cmd.flags.findShort(ch)
     if idxOpt.isNone:
       unknownFlag($ch, tok, isShort = true)
     let idx = idxOpt.get
     let canonical = cmd.flags.longName(idx)
-    let hasEq = k + 1 < cluster.len and cluster[k + 1] == '='
     if cmd.flags.takesValue(idx):
       var raw: string
       if hasEq:
@@ -590,20 +646,150 @@ proc parseShort(
         raw = cluster[k + 1 .. ^1]
       else:
         raw = takeNext(tokens, i, canonical, tok)
-      seen[idx] = true
-      cmd.flags.invokeValue(idx, raw)
+      acceptValue(cmd, idx, raw, seen)
       break
-    seen[idx] = true
+    acceptValue(cmd, idx, if hasEq: cluster[k + 2 .. ^1] else: "true", seen)
     if hasEq:
-      cmd.flags.invokeValue(idx, cluster[k + 2 .. ^1])
       break
-    cmd.flags.invokeValue(idx, "true")
     inc k
   inc i
+
+proc falseAutoFlag(root, cmd: Command, tok: string): bool =
+  ## Токен целиком — автофлаг со значением false. Поиск команды его
+  ## пропускает и идёт дальше, поэтому `app --version=false serve` доходит
+  ## до `serve`. true и мусор не пропускаются: `app --help serve` остаётся
+  ## help корня, а `--help=maybe` сообщит pre-scan.
+  ## The whole token is an auto flag whose value is false. Command lookup
+  ## steps over it, so `app --version=false serve` reaches `serve`. true and
+  ## garbage are not stepped over: `app --help serve` stays the root help,
+  ## and `--help=maybe` is reported by the pre-scan.
+  if isLongFlag(tok):
+    let (key, raw, hasEq) = splitLong(tok)
+    if key == "help" and autoHelpLong(cmd):
+      try:
+        return not autoBool("help", raw, hasEq)
+      except ParsingFlagError:
+        return false
+    if key == "version" and autoVersionLong(root, cmd):
+      try:
+        return not autoBool("version", raw, hasEq)
+      except ParsingFlagError:
+        return false
+    return false
+  if not (isShortFlag(tok) and isFlagToken(cmd, tok)):
+    return false
+  let cluster = tok[1 .. ^1]
+  var
+    saw = false
+    on = false
+    k = 0
+  while k < cluster.len:
+    let ch = cluster[k]
+    let hasEq = k + 1 < cluster.len and cluster[k + 1] == '='
+    if ch == 'h' and autoHelpShort(cmd):
+      saw = true
+      if hasEq:
+        try:
+          on = autoBool("help", cluster[k + 2 .. ^1], true) or on
+        except ParsingFlagError:
+          return false
+        break
+      on = true
+      inc k
+    elif ch == 'V' and autoVersionShort(root, cmd):
+      saw = true
+      if hasEq:
+        try:
+          on = autoBool("version", cluster[k + 2 .. ^1], true) or on
+        except ParsingFlagError:
+          return false
+        break
+      on = true
+      inc k
+    else:
+      return false
+  saw and not on
+
+proc scanAuto(root, cmd: Command, rest: seq[string]): tuple[help, version: bool] =
+  ## Последнее упоминание побеждает. Невалидный bool кидается сразу.
+  ## Значение пользовательского флага не читается как автофлаг.
+  ## The last mention wins. An invalid bool is raised at once.
+  ## A user flag's value is not read as an auto flag.
+  var
+    helpVal = false
+    versionVal = false
+    j = 0
+  while j < rest.len:
+    let tok = rest[j]
+    if tok == "--":
+      break
+    if isLongFlag(tok):
+      let (key, raw, hasEq) = splitLong(tok)
+      var skipNext = false
+      if key == "help" and autoHelpLong(cmd):
+        helpVal = autoBool("help", raw, hasEq)
+      elif key == "version" and autoVersionLong(root, cmd):
+        versionVal = autoBool("version", raw, hasEq)
+      else:
+        let idx = cmd.flags.findLong(key)
+        if idx.isSome and cmd.flags.takesValue(idx.get) and not hasEq:
+          skipNext = true
+      inc j
+      if skipNext and j < rest.len and rest[j] != "--":
+        inc j
+    elif isFlagToken(cmd, tok) and isShortFlag(tok):
+      let cluster = tok[1 .. ^1]
+      var
+        k = 0
+        skipNext = false
+      while k < cluster.len:
+        let ch = cluster[k]
+        let hasEq = k + 1 < cluster.len and cluster[k + 1] == '='
+        if ch == 'h' and autoHelpShort(cmd):
+          if hasEq:
+            helpVal = autoBool("help", cluster[k + 2 .. ^1], true)
+            break
+          helpVal = true
+          inc k
+        elif ch == 'V' and autoVersionShort(root, cmd):
+          if hasEq:
+            versionVal = autoBool("version", cluster[k + 2 .. ^1], true)
+            break
+          versionVal = true
+          inc k
+        else:
+          let idxOpt = cmd.flags.findShort(ch)
+          if idxOpt.isNone:
+            break
+          let idx = idxOpt.get
+          if cmd.flags.takesValue(idx):
+            if not hasEq and k + 1 == cluster.len:
+              skipNext = true
+            break
+          if hasEq:
+            break
+          inc k
+      inc j
+      if skipNext and j < rest.len and rest[j] != "--":
+        inc j
+    else:
+      inc j
+  (helpVal, versionVal)
+
+proc isRunnable*(cmd: Command): bool =
+  ## Есть void- или int-обработчик. Оба делают команду рунабельной.
+  ## A void or int handler is present. Either one makes the command runnable.
+  cmd.runImpl.isSome or cmd.runCodeImpl.isSome
 
 proc finishAbsent(cmd: Command, seen: seq[bool]) =
   for idx in 0 ..< cmd.flags.len:
     if not seen[idx]:
+      # Нерунабельная команда всё равно печатает help. Обязательный флаг
+      # не проверяем; дефолты необязательных по-прежнему пишутся.
+      # An unrunnable command prints help anyway. A required flag is not
+      # checked; defaults of optional flags are still applied.
+      if cmd.flags.required(idx) and not cmd.isRunnable:
+        continue
       cmd.flags.invokeAbsent(idx)
 
 proc parse*(root: Command, tokens: seq[string]): Parsed =
@@ -640,6 +826,15 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
     if tok == "--":
       break
     if isFlagToken(current, tok):
+      # Ложный автофлаг не выбирает команду и не остаётся в rest: его
+      # значение уже известно и равно false. Истинный и битый остаются,
+      # поиск на них стоп, pre-scan разбирает их у текущей команды.
+      # A false auto flag does not select the command and is not kept in
+      # rest: its value is already known to be false. A true or invalid one
+      # stays, lookup stops, and the pre-scan reads it on the current command.
+      if falseAutoFlag(root, current, tok):
+        inc i
+        continue
       let start = i
       if not skipFlag(current, tokens, i):
         break
@@ -656,29 +851,15 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
 
   # Help и version: до разбора значений, чтобы не мешали ни обязательные
   # флаги, ни ошибки в других флагах. Значение флага перешагивается.
+  # Последнее упоминание побеждает. Help важнее version.
   # Help and version: before values are parsed, so neither required flags
   # nor errors in other flags get in the way. A flag value is stepped over.
-  var
-    askHelp = false
-    askVersion = false
-    j = 0
-  while j < rest.len:
-    let tok = rest[j]
-    if tok == "--":
-      break
-    if isHelpToken(current, tok):
-      askHelp = true
-      break
-    if isVersionToken(root, current, tok):
-      askVersion = true
-      inc j
-    elif isFlagToken(current, tok):
-      if not skipFlag(current, rest, j):
-        inc j
-    else:
-      inc j
-  if askHelp or askVersion:
-    return Parsed(path: path, args: @[], help: askHelp, version: askVersion and not askHelp)
+  # The last mention wins. Help wins over version.
+  let (askHelp, askVersion) = scanAuto(root, current, rest)
+  if askHelp:
+    return Parsed(path: path, args: @[], help: true)
+  if askVersion:
+    return Parsed(path: path, args: @[], version: true)
 
   var seen = newSeq[bool](current.flags.len)
   var args: seq[string]
@@ -690,9 +871,9 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
       break
     elif isFlagToken(current, tok):
       if isLongFlag(tok):
-        parseLong(current, tok, rest, i, seen)
+        parseLong(root, current, tok, rest, i, seen)
       else:
-        parseShort(current, tok, rest, i, seen)
+        parseShort(root, current, tok, rest, i, seen)
     else:
       args.add tok
       inc i
@@ -803,11 +984,12 @@ proc versionText*(root: Command): string =
   (if root.name.len > 0: root.name & " " else: "") & root.version & "\n"
 
 proc wantsHelp*(parsed: Parsed): bool =
-  ## Родитель без своего run и без позиционных: показываем help.
-  ## A parent without its own run and without positionals: show help.
+  ## Нет своего run: лист печатает help всегда, родитель — только без
+  ## позиционных. `--help=false` это не отменяет.
+  ## No run of its own: a leaf always prints help, a parent only when there
+  ## are no positionals. `--help=false` does not cancel that.
   let cmd = parsed.path[^1]
-  parsed.args.len == 0 and cmd.subcommands.len > 0 and cmd.runImpl.isNone and
-    cmd.runCodeImpl.isNone
+  not cmd.isRunnable and (cmd.subcommands.len == 0 or parsed.args.len == 0)
 
 proc describeLimit(limit: ArgLimit): string =
   if limit.max.isSome and limit.max.get == limit.min:
@@ -835,7 +1017,7 @@ proc checkCommand(cmd: Command, args: seq[string]) =
   ## опечатка в имени подкоманды.
   ## A parent without its own run takes no positionals: the first one is a
   ## mistyped subcommand name.
-  if args.len == 0 or cmd.subcommands.len == 0 or cmd.runImpl.isSome:
+  if args.len == 0 or cmd.subcommands.len == 0 or cmd.isRunnable:
     return
   var names: seq[string]
   for child in cmd.subcommands:

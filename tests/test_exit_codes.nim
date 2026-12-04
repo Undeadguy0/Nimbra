@@ -63,6 +63,39 @@ suite "int handlers":
     check root.executeCode(@["a", "b"]) == 12
     check root.tryExecuteCode(@[]).get == 10
 
+  test "int parent accepts positionals and returns the code":
+    var seen: seq[string]
+    let
+      parent = newCommand("p")
+      child = newCommand("c")
+    parent.add child
+    parent.setRun proc(args: seq[string]): int =
+      seen = args
+      7
+    check parent.isRunnable
+    check parent.tryExecute(@["x"]).isOk
+    check seen == @["x"]
+    check parent.executeCode(@["x"]) == 7
+    seen.setLen 0
+    check parent.executeCode(@[]) == 7
+    check seen.len == 0
+    var ran = false
+    parent.setRun proc(args: seq[string]): int =
+      ran = true
+      7
+    check parent.parse(@["--help"]).help
+    check parent.tryExecute(@["--help"]).isOk
+    check ran == false
+    check not parent.parse(@[]).wantsHelp
+
+  test "parent without run still rejects a positional":
+    let parent = newCommand("p")
+    parent.add newCommand("c")
+    check not parent.isRunnable
+    let failed = parent.tryExecute(@["x"])
+    check failed.error of UnknownCommandError
+    check (ref UnknownCommandError)(failed.error).word == "x"
+
   test "void handler and no handler give 0":
     let root = newCommand("app")
     check root.executeCode(@[]) == 0
@@ -164,6 +197,7 @@ suite "post hook errors":
       root = newCommand("app")
       leaf = newCommand("leaf")
     root.add leaf
+    leaf.setRun proc(args: seq[string]) = discard
     leaf.setPostRun proc(args: seq[string]) =
       log.add "leaf"
       raise newCliError("leaf post")

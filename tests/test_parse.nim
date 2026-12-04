@@ -86,8 +86,11 @@ suite "argv parsing":
     sub.argLimit = exact(2)
     root.add sub
     # Без своего run родитель отверг бы `only` как неизвестную команду.
+    # Листовая `sub` тоже рунабельна: без run она печатает help и не проверяет лимит.
     # Without its own run the parent would reject `only` as an unknown command.
+    # The leaf `sub` is runnable too: without a run it prints help and skips the limit.
     root.setRun proc(args: seq[string]) = discard
+    sub.setRun proc(args: seq[string]) = discard
     check root.tryExecute(@["only"]).error of ArgCountError
     let wrong = root.tryExecute(@["sub", "one"])
     check wrong.isErr
@@ -99,6 +102,7 @@ suite "argv parsing":
 
   test "constructor boundaries":
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.argLimit = noArgs()
     check root.tryExecute(@[]).isOk
     check root.tryExecute(@["x"]).isErr
@@ -144,6 +148,7 @@ suite "argv parsing":
   test "-- hides tail and does not count as flag mention":
     var count = 3
     let need = newCommand("app")
+    need.setRun proc(args: seq[string]) = discard
     need.addFlag("count", count, required = true)
     let hidden = need.tryExecute(@["--", "--count", "4"])
     check hidden.error of MissingFlagError
@@ -300,6 +305,7 @@ suite "argv parsing":
   test "mention marks do not live between runs":
     var n = 0
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.addFlag("n", n, required = true)
     check root.tryExecute(@["--n", "1"]).isOk
     check n == 1
@@ -349,6 +355,7 @@ suite "argv parsing":
   test "limit does not count flags":
     var verbose = false
     let root = newCommand("app")
+    root.setRun proc(args: seq[string]) = discard
     root.argLimit = exact(1)
     root.addFlag("verbose", verbose)
     check root.tryExecute(@["--verbose", "file"]).isOk
