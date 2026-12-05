@@ -105,6 +105,32 @@ HELLO, Ann
 HELLO, Ann
 ```
 
+`defineCommand` follows the manual API:
+
+- `Result[T, E]` for any `T` raises `Err` through `toCliError`. The success value is discarded. `Result[void, E]` is unchanged. `Result[int, E]` does **not** become the exit code; only a plain `int` does.
+- `{.aliases: ["s", "srv"].}` or `{.aliases: "s".}` on the procedure. An empty string or a duplicate is a compile error. The aliases are passed to `newCommand` and work in `Commands:` and in lookup.
+- `{.persistent.}` on a flag parameter. A child added afterwards receives the flag.
+- `{.epilog: "...".}` and `{.argsHint: "<port>".}` on the procedure. The strings are stored as written.
+- An async procedure is a compile error. Set it with `setRun`.
+
+```nim
+import nimbra
+import results
+
+proc serve(
+    config {.persistent, help: "config file".}: string = "app.toml",
+) {.aliases: ["s"], help: "start", epilog: "Exit codes: 0 ok, 1 error", argsHint: "<port>".} =
+  discard
+
+proc calc(name: string): Result[int, string] =
+  if name == "bad":
+    return err("nope")
+  ok(1)
+
+defineCommand(serve, serveCmd)
+defineCommand(calc, calcCmd)
+```
+
 ### Parsing rules
 
 - Commands come first: `app mid leaf`. Flags known to the command reached so far may stand between the command names, so a persistent root flag works before the subcommand: `app -v serve`. A local (non-persistent) parent flag is not accepted after descending.
@@ -119,6 +145,31 @@ HELLO, Ann
 - `-4`, `-1.5`, `-.5`, `-1e3` are positionals unless the command has that digit as a short flag. A lone `-` is a positional.
 - A command that has subcommands but no `setRun` rejects positionals with `UnknownCommandError` (word, command, available subcommands).
 
+### Which flags were set
+
+`parse` remembers which flags were present. The marks live on that `Parsed` value, not on `Command`. The next `parse` starts clean, and a parse that raises does not return a `Parsed`.
+
+Help and version short-circuit parsing before flag values are read. A `Parsed` returned for help/version has no changed flags.
+
+- `changed(name)` is true when the flag was written explicitly. `--verbose=false`, `--verbose=0`, `--verbose=no`, and `--verbose=off` all count. A default does not, and an absent flag does not.
+- `name` is the long name or an alias. An unknown name raises `CliSettingError`.
+- `changedNames` returns the canonical long names in registration order.
+- A persistent flag set before the subcommand is marked on the selected command.
+- `-h` / `--help` and `-V` / `--version` are not members of the flag set. `changed("help")` raises `CliSettingError`.
+
+```nim
+import std/options
+import nimbra
+
+var verbose = false
+let app = newCommand("app")
+app.addFlag("verbose", verbose, default = some(false), aliases = @["v"])
+let parsed = app.parse(@["--verbose=false"])
+echo parsed.changed("verbose")
+echo parsed.changed("v")
+echo parsed.changedNames()
+```
+
 ### Help and version
 
 - `-h` / `--help` work on every command with no declaration: the help of the selected command goes to stdout, exit code 0, no hooks run. It is detected before any value is parsed, so it wins over required flags and over errors in other flags when the final value is true. A command's own `--help` disables only the long automatic flag; its own `-h` disables only the short one.
@@ -126,6 +177,7 @@ HELLO, Ann
 - A command with no `setRun` prints its help and exits 0: a leaf always, a parent with subcommands only when there are no positionals (`app`, `app mid`). Required flags of that command are not checked, and its hooks do not run. `--help=false` does not cancel this help, because the command still does not run. A parent with no `setRun` and an unknown positional still raises `UnknownCommandError`.
 - Fields on `Command`: `help` (first line goes into the parent's command list), `argsHint` (positionals in the Usage line, e.g. `<preset>`), `epilog` (verbatim text at the end: environment, exit codes).
 - Flag lines show the short name, long name with aliases, a `<hint>` (`argHint`, e.g. `<int>`, `<Add|Min|Mul>` for enums, `<string,...>` for separated lists), the help text, `(required)` or `(default: X)`.
+- Flags the command owns are printed under `Flags:`. Flags copied from ancestors are printed under `Global Flags:`. A section with no rows is omitted. `-h` / `--help` and `-V` / `--version` stay in `Flags:`. Inherited flags are ordered from the root toward the nearest parent, and within one owner in registration order.
 - `helpText(root, @["set"])`, `helpText(parsed)` and `versionText(root)` return the text without printing.
 
 ```
@@ -139,6 +191,17 @@ Flags:
       --only <string,...>  comma-separated parts
   -n, --dry-run            print what would happen
   -h, --help               show this help
+```
+
+A child with its own flag and a persistent flag from the root:
+
+```
+Flags:
+  -v, --verbose  detailed output
+  -h, --help     show this help
+
+Global Flags:
+      --config <string>  config file
 ```
 
 ### Errors
@@ -162,16 +225,56 @@ For `app mid leaf` the hooks run in this order:
 
 Steps 4-5 also run when `setRun` raises. Every post-hook runs even if an earlier one raised; the error of `setRun` is the one reported, and without it, the first post-hook error. When a pre-hook raises, neither `setRun` nor the post-hooks run.
 
+### Async handlers
+
+`setRun` accepts `proc(args: seq[string]): Future[void]` and `proc(args: seq[string]): Future[int]`. One command has one run handler: setting a new one clears the previous sync or async handler.
+
+- `executeAsync` / `tryExecuteAsync` parse, print help and version, check the command and the arguments, run the synchronous hooks, and await the async handler. A synchronous handler works here too.
+- `execute` / `executeCode` never call `waitFor`. An async handler raises `CliSettingError` with the message `async run handler requires executeAsync`.
+- Hooks stay synchronous. Help and version do not need the async dispatcher.
+- `tryExecuteAsync` catches only `CliError`, same as `tryExecuteCode`.
+
+```nim
+import nimbra
+import std/asyncdispatch
+
+let app = newCommand("app")
+app.setRun proc(args: seq[string]): Future[void] {.async.} =
+  discard
+
+discard waitFor app.executeAsync()
+```
+
+### Completion
+
+`completionScript(root, shell)` writes a static completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
+
+The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden commands are not part of this version.
+
+Bash, zsh, fish, and PowerShell scripts are static and flat: they list the whole command tree and all flags. A command may therefore offer a flag that belongs to a sibling subcommand. Context-aware completion for those shells is planned for a later version. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
+
+```nim
+import nimbra
+import std/os
+
+let app = newCommand("app")
+case paramStr(1)
+of "completion":
+  stdout.write completionScript(app, paramStr(2))
+else:
+  app.executeOrQuit()
+```
+
 ### Flag variable lifetime
 
 `addFlag` (and `defineCommand`) store the **address** of the variable. The variable must stay alive until the last `parse` / `execute` of the tree: use a global, or a local of the same procedure that calls `execute`. Do not build the tree in a helper procedure that returns the `Command` while the flag variables are its locals.
 
 ## Roadmap
 
-- [ ] Add support for using asynchronous (`async`) functions as executable commands.
-- [ ] Add `{.aliases.}` pragma support for aliases when using `defineCommand`.
-- [ ] Add shell autocompletion support for `zsh`, `fish`, `bash`, and `pwsh`.
-- [ ] Add optional autocompletion support for `nushell`.
+- [x] Add support for using asynchronous (`async`) functions as executable commands.
+- [x] Add `{.aliases.}` pragma support for aliases when using `defineCommand`.
+- [x] Add shell autocompletion support for `zsh`, `fish`, `bash`, and `pwsh`.
+- [x] Add optional autocompletion support for `nushell`.
 
 
 ---
@@ -184,6 +287,7 @@ nimbra/
 │   ├── nimbra.nim          # Facade module: re-exports all public API
 │   ├── commands/           # Core command engine
 │   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
+│   │   ├── complete.nim    # Static shell completion scripts (included by command.nim)
 │   │   ├── flag.nim        # FlagSet: storage, lookup, and invocation of flags
 │   │   └── arg_limits.nim  # ArgLimit type and constructors (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # CLI error hierarchy (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
@@ -204,7 +308,10 @@ nimbra/
 │   ├── test_list_sep.nim   # List separator, explicit empty string
 │   ├── test_exit_codes.nim # Exit codes, int handlers, post hook errors (+ exit_demo_app.nim fixture)
 │   ├── test_help.nim       # Automatic help and version, exact help text (+ no_run_app.nim fixture)
-│   └── test_auto_flags.nim # --help/--version as bool flags: =, clusters, false, last mention
+│   ├── test_auto_flags.nim # --help/--version as bool flags: =, clusters, false, last mention
+│   ├── test_changed.nim    # Explicit flag presence: changed / changedNames
+│   ├── test_async.nim      # Async run handlers, executeAsync / tryExecuteAsync
+│   └── test_completion.nim # Static completion scripts for bash, zsh, fish, pwsh, nushell
 ├── examples/               # Example applications
 │   └── simple_calc/        # Simple calculator CLI example
 ├── nimbra.nimble           # Nimble package manifest
@@ -216,13 +323,13 @@ nimbra/
 | File | Responsibility |
 |------|----------------|
 | `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `definecmd`, `pathutils`. This is the single public import for users. |
-| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `execute`, `tryExecute`, `executeOrQuit`, hook setters (`setRun`, `setPreRun`, `setPostRun`, `setPersistentPreRun`, `setPersistentPostRun`), hook execution chain. |
+| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `completionScript`. Includes `complete.nim`. |
 | `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance. |
 | `commands/arg_limits.nim` | **ArgLimit**: `min`/`max` bounds, constructors (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), `holds` validator. |
 | `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `gracefulHandle`, `toCliError` for Result interop. |
 | `stdconv.nim` | **Built-in parsers**: `CliValue` concept (`fromString(typedesc[T], string)`), `argHint` for help, `fromString` overloads for `int`, `uint`, `float`, `char`, `string`, `bool`, enums, `IpAddress`. |
 | `pathutils.nim` | **Path flag types**: distinct `FreePath` (parent dir exists, path does not), `DirPath`, `FilePath`, `SymPath`; `fromString` resolves a relative path against the current directory and checks it once, at input time; `toPath`, `$`. |
-| `definecmd.nim` | **Cligen-like macro**: `defineCommand` macro transforms a procedure signature into command construction (`newCommand` + `addFlag` + `setRun`). Supports `short`/`help` pragmas, scalar/`seq`/`Option` parameters, `Result[void, E]` return for error handling. |
+| `definecmd.nim` | **Cligen-like macro**: `defineCommand` builds a command from a procedure (`newCommand` + `addFlag` + `setRun`). Pragmas: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` raises `Err` and discards `T`. A plain `int` is the exit code. Async handlers are manual. |
 
 > *Note for contributors: When updating this README, please keep both English and Russian versions in sync.*
 
@@ -328,6 +435,32 @@ HELLO, Ann
 HELLO, Ann
 ```
 
+`defineCommand` повторяет ручной API:
+
+- `Result[T, E]` с любым `T` пробрасывает `Err` через `toCliError`. Успешное значение отбрасывается. `Result[void, E]` работает как раньше. `Result[int, E]` **не** становится кодом выхода; код выхода — только обычный `int`.
+- `{.aliases: ["s", "srv"].}` или `{.aliases: "s".}` на процедуре. Пустая строка или дубликат — ошибка компиляции. Псевдонимы попадают в `newCommand`, в список `Commands:` и в поиск.
+- `{.persistent.}` на параметре-флаге. Ребёнок, добавленный после `defineCommand`, получает этот флаг.
+- `{.epilog: "...".}` и `{.argsHint: "<port>".}` на процедуре. Строки сохраняются как написаны.
+- Async-процедура — compile error. Её задают через `setRun`.
+
+```nim
+import nimbra
+import results
+
+proc serve(
+    config {.persistent, help: "config file".}: string = "app.toml",
+) {.aliases: ["s"], help: "start", epilog: "Exit codes: 0 ok, 1 error", argsHint: "<port>".} =
+  discard
+
+proc calc(name: string): Result[int, string] =
+  if name == "bad":
+    return err("nope")
+  ok(1)
+
+defineCommand(serve, serveCmd)
+defineCommand(calc, calcCmd)
+```
+
 ### Правила разбора
 
 - Сначала команды: `app mid leaf`. Между именами команд могут стоять флаги, известные уже найденной команде, поэтому persistent-флаг корня работает до подкоманды: `app -v serve`. Локальный (не persistent) флаг родителя после спуска не принимается.
@@ -342,6 +475,31 @@ HELLO, Ann
 - `-4`, `-1.5`, `-.5`, `-1e3` — позиционные, если у команды нет такого короткого флага-цифры. Одиночный `-` — позиционный.
 - Команда, у которой есть подкоманды, но нет `setRun`, отвергает позиционные ошибкой `UnknownCommandError` (слово, команда, доступные подкоманды).
 
+### Какие флаги были заданы
+
+`parse` запоминает, какие флаги встретились. Отметки живут в этом значении `Parsed`, а не на `Command`. Следующий `parse` начинает с нуля. Если разбор кинул ошибку, `Parsed` наружу не возвращается.
+
+Help и version обрывают разбор до чтения значений флагов. У `Parsed`, возвращённого для help/version, нет отметок changed.
+
+- `changed(name)` истинен, если флаг указан явно. `--verbose=false`, `--verbose=0`, `--verbose=no` и `--verbose=off` считаются. Default не считается, отсутствие флага тоже.
+- `name` — длинное имя или алиас. Неизвестное имя даёт `CliSettingError`.
+- `changedNames` возвращает канонические длинные имена в порядке регистрации.
+- Persistent-флаг, указанный до подкоманды, отмечен у выбранной команды.
+- `-h` / `--help` и `-V` / `--version` не входят в набор флагов. `changed("help")` даёт `CliSettingError`.
+
+```nim
+import std/options
+import nimbra
+
+var verbose = false
+let app = newCommand("app")
+app.addFlag("verbose", verbose, default = some(false), aliases = @["v"])
+let parsed = app.parse(@["--verbose=false"])
+echo parsed.changed("verbose")
+echo parsed.changed("v")
+echo parsed.changedNames()
+```
+
 ### Help и версия
 
 - `-h` / `--help` работают у каждой команды без объявления: help выбранной команды уходит в stdout, код выхода 0, хуки не вызываются. Они ищутся до разбора значений, поэтому при итоговом true важнее обязательных флагов и ошибок в других флагах. Свой `--help` отключает только длинный автофлаг, свой `-h` — только короткий.
@@ -349,7 +507,19 @@ HELLO, Ann
 - Команда без `setRun` печатает help и выходит с 0: лист — всегда, родитель с подкомандами — только без позиционных (`app`, `app mid`). Required-флаги такой команды не проверяются, хуки не вызываются. `--help=false` этот help не отменяет: команда всё равно не запускается. Родитель без `setRun` и с неизвестным позиционным по-прежнему даёт `UnknownCommandError`.
 - Поля `Command`: `help` (первая строка идёт в список подкоманд родителя), `argsHint` (позиционные в строке Usage, например `<preset>`), `epilog` (текст в конце как есть: окружение, коды выхода).
 - Строка флага: короткое имя, длинное с алиасами, `<hint>` (`argHint`: `<int>`, `<Add|Min|Mul>` у enum, `<string,...>` у списка с разделителем), текст help, `(required)` или `(default: X)`.
+- Свои флаги команды печатаются в секции `Flags:`. Флаги, скопированные от предков, — в секции `Global Flags:`. Пустая секция не печатается. `-h` / `--help` и `-V` / `--version` остаются в `Flags:`. Унаследованные флаги идут от корня к ближайшему предку, а внутри одного владельца — в порядке регистрации.
 - `helpText(root, @["set"])`, `helpText(parsed)` и `versionText(root)` возвращают текст, ничего не печатая.
+
+Дочерняя команда со своим флагом и persistent-флагом корня:
+
+```
+Flags:
+  -v, --verbose  detailed output
+  -h, --help     show this help
+
+Global Flags:
+      --config <string>  config file
+```
 
 ### Ошибки
 
@@ -372,16 +542,56 @@ HELLO, Ann
 
 Шаги 4-5 выполняются и тогда, когда `setRun` кинул исключение. Все post-хуки идут, даже если предыдущий кинул ошибку; наружу выходит ошибка `setRun`, а без неё — первая ошибка post-хука. Если исключение кинул pre-хук, ни `setRun`, ни post-хуки не вызываются.
 
+### Асинхронные обработчики
+
+`setRun` принимает `proc(args: seq[string]): Future[void]` и `proc(args: seq[string]): Future[int]`. У команды один run-обработчик: новый вызов стирает предыдущий, sync или async.
+
+- `executeAsync` / `tryExecuteAsync` разбирают argv, печатают help и version, проверяют команду и аргументы, выполняют синхронные хуки и ждут async-обработчик. Синхронный обработчик здесь тоже работает.
+- `execute` / `executeCode` не вызывают `waitFor`. Async-обработчик даёт `CliSettingError` с текстом `async run handler requires executeAsync`.
+- Хуки остаются синхронными. Help и version не требуют async-диспетчера.
+- `tryExecuteAsync` ловит только `CliError`, как `tryExecuteCode`.
+
+```nim
+import nimbra
+import std/asyncdispatch
+
+let app = newCommand("app")
+app.setRun proc(args: seq[string]): Future[void] {.async.} =
+  discard
+
+discard waitFor app.executeAsync()
+```
+
+### Дополнение в шелле
+
+`completionScript(root, shell)` пишет статический скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
+
+Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытых команд в этой версии нет.
+
+Скрипты bash, zsh, fish и PowerShell статические и плоские: они перечисляют всё дерево команд и все флаги. Команда может предложить флаг соседней подкоманды. Контекстное дополнение для этих shell запланировано на следующую версию. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
+
+```nim
+import nimbra
+import std/os
+
+let app = newCommand("app")
+case paramStr(1)
+of "completion":
+  stdout.write completionScript(app, paramStr(2))
+else:
+  app.executeOrQuit()
+```
+
 ### Время жизни переменных флагов
 
 `addFlag` (и `defineCommand`) хранят **адрес** переменной. Переменная должна жить до последнего `parse` / `execute` дерева: глобальная или локальная в той же процедуре, где вызывается `execute`. Не собирайте дерево во вспомогательной процедуре, которая возвращает `Command`, если переменные флагов — её локальные.
 
 ## Планы на будущее
 
-- [ ] Добавить возможность использования асинхронных (`async`) функций как исполняемых команд.
-- [ ] Добавить прагму `{.aliases.}` для псевдонимов при использовании `defineCommand`.
-- [ ] Добавить поддержку автодополнения в `zsh`, `fish`, `bash` и `pwsh`.
-- [ ] Добавить поддержку автодополнения в `nushell` (опционально).
+- [x] Добавить возможность использования асинхронных (`async`) функций как исполняемых команд.
+- [x] Добавить прагму `{.aliases.}` для псевдонимов при использовании `defineCommand`.
+- [x] Добавить поддержку автодополнения в `zsh`, `fish`, `bash` и `pwsh`.
+- [x] Добавить поддержку автодополнения в `nushell` (опционально).
 
 
 ---
@@ -394,6 +604,7 @@ nimbra/
 │   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API
 │   ├── commands/           # Ядро команд
 │   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
+│   │   ├── complete.nim    # Статические скрипты shell completion (подключается из command.nim)
 │   │   ├── flag.nim        # FlagSet: хранение, поиск и вызов флагов
 │   │   └── arg_limits.nim  # Тип ArgLimit и конструкторы (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # Иерархия ошибок CLI (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
@@ -414,7 +625,10 @@ nimbra/
 │   ├── test_list_sep.nim   # Разделитель списка, явная пустая строка
 │   ├── test_exit_codes.nim # Коды выхода, int-обработчики, ошибки post-хуков (+ фикстура exit_demo_app.nim)
 │   ├── test_help.nim       # Автоматические help и version, точный текст help (+ фикстура no_run_app.nim)
-│   └── test_auto_flags.nim # --help/--version как bool-флаги: =, кластеры, false, последнее упоминание
+│   ├── test_auto_flags.nim # --help/--version как bool-флаги: =, кластеры, false, последнее упоминание
+│   ├── test_changed.nim    # Явное присутствие флага: changed / changedNames
+│   ├── test_async.nim      # Async-обработчики, executeAsync / tryExecuteAsync
+│   └── test_completion.nim # Статические скрипты completion для bash, zsh, fish, pwsh, nushell
 ├── examples/               # Примеры приложений
 │   └── simple_calc/        # Пример простого калькулятора CLI
 ├── nimbra.nimble           # Манифест пакета Nimble
@@ -426,12 +640,12 @@ nimbra/
 | Файл | Ответственность |
 |------|-----------------|
 | `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
-| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `execute`, `tryExecute`, `executeOrQuit`, сеттеры хуков (`setRun`, `setPreRun`, `setPostRun`, `setPersistentPreRun`, `setPersistentPostRun`), цепочка выполнения хуков. |
+| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `completionScript`. Подключает `complete.nim`. |
 | `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования. |
 | `commands/arg_limits.nim` | **ArgLimit**: границы `min`/`max`, конструкторы (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), валидатор `holds`. |
 | `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `gracefulHandle`, `toCliError` для работы с Result. |
 | `stdconv.nim` | **Встроенные парсеры**: концепт `CliValue` (`fromString(typedesc[T], string)`), `argHint` для help, перегрузки `fromString` для `int`, `uint`, `float`, `char`, `string`, `bool`, перечисления, `IpAddress`. |
 | `pathutils.nim` | **Типы путей для флагов**: distinct `FreePath` (родитель существует, сам путь — нет), `DirPath`, `FilePath`, `SymPath`; `fromString` разрешает относительный путь от текущего каталога и проверяет его один раз, при вводе; `toPath`, `$`. |
-| `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` превращает сигнатуру процедуры в построение команды (`newCommand` + `addFlag` + `setRun`). Поддерживает прагмы `short`/`help`, параметры-скаляры/`seq`/`Option`, возврат `Result[void, E]` для обработки ошибок. |
+| `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` строит команду из процедуры (`newCommand` + `addFlag` + `setRun`). Прагмы: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` пробрасывает `Err` и отбрасывает `T`. Код выхода — обычный `int`. Async задаётся вручную. |
 
 > *Примечание для контрибьюторов: При обновлении этого файла, пожалуйста, синхронизируйте изменения в английской и русской версиях.*

@@ -5,8 +5,10 @@
 ##
 ## Дефолт параметра `Option[T]` уже имеет тип `Option` и уходит в `addFlag`
 ## как есть. У скаляра и `seq` он оборачивается в `some`.
-## Возврат `Result[void, E]` садится в result-перегрузку `setRun`.
-## Возврат `int` становится кодом выхода (`executeCode`, `executeOrQuit`).
+## Возврат `Result[T, E]` садится в result-перегрузку `setRun`: `Err`
+## пробрасывается, успешное `T` отбрасывается. Код выхода — только обычный
+## `int`, не `Result[int, E]`.
+## Возврат `Future[...]` — ошибка компиляции: async задают через `setRun`.
 ## Любой другой возврат вызывается из обычного обработчика.
 ##
 ## Cligen-style sugar: a procedure signature becomes the same command written by hand.
@@ -16,8 +18,10 @@
 ##
 ## A default on an `Option[T]` parameter is already an `Option` and is passed
 ## to `addFlag` as is. A scalar or `seq` default is wrapped in `some`.
-## A `Result[void, E]` return uses the Result overload of `setRun`.
-## An `int` return becomes the exit code (`executeCode`, `executeOrQuit`).
+## A `Result[T, E]` return uses the Result overload of `setRun`: `Err` is
+## raised, a successful `T` is discarded. Only a plain `int` is an exit code,
+## not `Result[int, E]`.
+## A `Future[...]` return is a compile error: set async handlers with `setRun`.
 ## Any other return is called from an ordinary handler.
 
 import std/macros
@@ -35,6 +39,22 @@ template help*(text: string) {.pragma.}
   ## Текст help у параметра или у самой процедуры `defineCommand`.
   ## Help text on a parameter or on the `defineCommand` procedure itself.
 
+template aliases*(names: untyped) {.pragma.}
+  ## Псевдонимы команды у процедуры `defineCommand`. Строка или список строк.
+  ## Command aliases on a `defineCommand` procedure. A string or a list of strings.
+
+template persistent*() {.pragma.}
+  ## Persistent-флаг у параметра `defineCommand`.
+  ## Persistent flag on a `defineCommand` parameter.
+
+template epilog*(text: string) {.pragma.}
+  ## Текст `epilog` у процедуры `defineCommand`.
+  ## `epilog` text on a `defineCommand` procedure.
+
+template argsHint*(text: string) {.pragma.}
+  ## `argsHint` у процедуры `defineCommand`.
+  ## `argsHint` on a `defineCommand` procedure.
+
 type ParamInfo = object
   name: string
   typ: NimNode
@@ -44,6 +64,7 @@ type ParamInfo = object
   help: string
   positional: bool
   isBool: bool
+  persistent: bool
 
 proc isBoolType(t: NimNode): bool =
   t.eqIdent("bool")
@@ -77,6 +98,9 @@ proc nodeText(n: NimNode): string =
     b.strVal
 
 proc applyPragma(p: NimNode, info: var ParamInfo) =
+  if p.kind in {nnkIdent, nnkSym, nnkAccQuoted} and p.eqIdent("persistent"):
+    info.persistent = true
+    return
   let (key, val) =
     if p.kind == nnkExprColonExpr and p.len == 2:
       (p[0], p[1])
@@ -84,7 +108,9 @@ proc applyPragma(p: NimNode, info: var ParamInfo) =
       (p[0], p[1])
     else:
       return
-  if key.eqIdent("short"):
+  if key.eqIdent("persistent"):
+    error("persistent takes no value", p)
+  elif key.eqIdent("short"):
     info.shortNode = val
   elif key.eqIdent("sep"):
     info.sepNode = val
@@ -119,17 +145,68 @@ proc collectParams(params: NimNode): seq[ParamInfo] =
       info.isBool = isBoolType(typ)
       result.add info
 
-proc routineHelp(pragmas: NimNode): string =
+type RoutineMeta = object
+  help: string
+  aliases: seq[string]
+  epilog: string
+  argsHint: string
+
+proc pragmaPair(p: NimNode): tuple[key, val: NimNode] =
+  if p.kind == nnkExprColonExpr and p.len == 2:
+    (p[0], p[1])
+  elif p.kind == nnkCall and p.len == 2:
+    (p[0], p[1])
+  else:
+    (nil, nil)
+
+proc stringLiteral(n: NimNode): bool =
+  n != nil and n.kind in {nnkStrLit, nnkTripleStrLit, nnkRStrLit}
+
+proc readAliasList(val: NimNode): seq[string] =
+  if stringLiteral(val):
+    return @[val.strVal]
+  if val != nil and val.kind == nnkBracket:
+    for el in val:
+      if not stringLiteral(el):
+        error("aliases expects strings", el)
+      result.add el.strVal
+  else:
+    error("aliases expects a string or a list of strings", val)
+
+proc checkAliases(fnName: string, aliases: seq[string], at: NimNode) =
+  var seen = @[fnName]
+  for a in aliases:
+    if a.len == 0:
+      error("empty command alias", at)
+    if a in seen:
+      error("duplicate command name: " & a, at)
+    seen.add a
+
+proc routineMeta(pragmas: NimNode, fnName: string): RoutineMeta =
   if pragmas.kind != nnkPragma:
     return
   for p in pragmas:
-    if p.kind == nnkExprColonExpr and p.len == 2 and p[0].eqIdent("help"):
-      return p[1].strVal
-    if p.kind == nnkCall and p.len == 2 and p[0].eqIdent("help"):
-      return p[1].strVal
+    let (key, val) = pragmaPair(p)
+    if key == nil:
+      continue
+    if key.eqIdent("help") and stringLiteral(val):
+      result.help = val.strVal
+    elif key.eqIdent("epilog") and stringLiteral(val):
+      result.epilog = val.strVal
+    elif key.eqIdent("argsHint") and stringLiteral(val):
+      result.argsHint = val.strVal
+    elif key.eqIdent("aliases"):
+      result.aliases = readAliasList(val)
+      checkAliases(fnName, result.aliases, p)
 
 proc named(name: string, value: NimNode): NimNode =
   newTree(nnkExprEqExpr, ident(name), value)
+
+proc aliasPrefix(items: seq[string]): NimNode =
+  var bracket = newNimNode(nnkBracket)
+  for item in items:
+    bracket.add newLit(item)
+  newTree(nnkPrefix, ident("@"), bracket)
 
 proc typeHead(t: NimNode): string =
   if t.kind == nnkBracketExpr and t.len >= 1:
@@ -142,11 +219,21 @@ proc typeHead(t: NimNode): string =
 proc isOptionType(t: NimNode): bool =
   typeHead(t) == "Option"
 
-proc isVoidResult(t: NimNode): bool =
-  ## Только `Result[void, E]` совпадает с result-перегрузкой `setRun`.
-  ## Only `Result[void, E]` matches the Result overload of `setRun`.
-  t.kind == nnkBracketExpr and typeHead(t) == "Result" and t.len >= 2 and
-    (t[1].kind == nnkEmpty or t[1].eqIdent("void"))
+proc isFutureType(t: NimNode): bool =
+  ## `Future[void]`, `Future[int]`, `Future[Result[...]]`.
+  ## `{.async.}` rewrites the return as `owned(Future[void])`. That generic
+  ## is a call of `[]`, and `owned` may be an unresolved symbol choice.
+  var n = t
+  while n.kind == nnkCall and n.len >= 2 and n[0].eqIdent("owned"):
+    n = n[1]
+  if n.kind == nnkCall and n.len >= 2 and n[0].eqIdent("[]"):
+    return n[1].eqIdent("Future")
+  typeHead(n) == "Future"
+
+proc isResultType(t: NimNode): bool =
+  ## Любой `Result[T, E]`. Успешное `T` отбрасывает `setRun`, в том числе int.
+  ## Any `Result[T, E]`. `setRun` discards a successful `T`, including int.
+  t.kind == nnkBracketExpr and typeHead(t) == "Result" and t.len >= 3
 
 macro defineCommand*(fn: typed, dest: untyped): untyped =
   ## Декларативно превращает процедуру-обработчик в `Command`.
@@ -161,16 +248,18 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
 
   let paramsNode = impl[3]
   let ret = paramsNode[0]
-  let helpText =
-    if impl.kind == nnkLambda:
-      ""
-    else:
-      routineHelp(impl[4])
+  if isFutureType(ret):
+    error("defineCommand does not accept async procedures; use setRun with a Future handler", fn)
   let fnName =
     if impl.kind == nnkLambda:
       "command"
     else:
       nodeText(impl[0])
+  let meta =
+    if impl.kind == nnkLambda:
+      RoutineMeta()
+    else:
+      routineMeta(impl[4], fnName)
   let params = collectParams(paramsNode)
   let someSym = bindSym("some")
   let newCommandId = ident("newCommand")
@@ -196,9 +285,18 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
 
   let
     nameLit = newLit(fnName)
-    helpLit = newLit(helpText)
+    helpLit = newLit(meta.help)
+    aliasNode = aliasPrefix(meta.aliases)
   result.add quote do:
-    var `dest` = `newCommandId`(`nameLit`, `helpLit`)
+    var `dest` = `newCommandId`(`nameLit`, `helpLit`, `aliasNode`)
+  if meta.epilog.len > 0:
+    let ep = newLit(meta.epilog)
+    result.add quote do:
+      `dest`.epilog = `ep`
+  if meta.argsHint.len > 0:
+    let hint = newLit(meta.argsHint)
+    result.add quote do:
+      `dest`.argsHint = `hint`
 
   for i, p in params:
     if p.positional:
@@ -220,6 +318,8 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
       call.add named("sep", newCall(someSym, p.sepNode.copyNimTree()))
     if p.help.len > 0:
       call.add named("help", newLit(p.help))
+    if p.persistent:
+      call.add named("persistent", newLit(true))
     result.add call
 
   var invocation = newCall(fn)
@@ -230,7 +330,7 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
     else:
       invocation.add slots[i].sym
   let retNode = ret.copyNimTree()
-  if isVoidResult(ret):
+  if isResultType(ret):
     result.add quote do:
       `dest`.`setRunId`(
         proc(`argsSym`: seq[string]): `retNode` =

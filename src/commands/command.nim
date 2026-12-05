@@ -32,6 +32,8 @@
 ## builds the tree and returns the `Command` is a dangling pointer: after
 ## that procedure returns, writes land in someone else's memory.
 
+import std/algorithm
+import std/asyncdispatch
 import std/options
 import std/os
 from std/parseutils import parseFloat
@@ -48,6 +50,11 @@ type
   Handler* = proc(args: seq[string]) {.closure.}
   CodeHandler* = proc(args: seq[string]): int {.closure.}
     ## Обработчик run, возвращающий код выхода. / A run handler that returns an exit code.
+  AsyncHandler* = proc(args: seq[string]): Future[void] {.closure.}
+    ## Асинхронный run без кода. Запускает только `executeAsync`.
+    ## Async run without a code. Only `executeAsync` runs it.
+  AsyncCodeHandler* = proc(args: seq[string]): Future[int] {.closure.}
+    ## Асинхронный run с кодом выхода. / Async run that returns an exit code.
   Command* = ref object
     ## Узел дерева. Дети — seq, порядок нужен для help и поиска.
     ## A tree node. Children are a seq; order is needed for help and lookup.
@@ -67,9 +74,14 @@ type
       ## Позиционные в строке Usage как есть: `<preset>`.
       ## Positionals in the Usage line, verbatim: `<preset>`.
     aliases: seq[string]
+    id: int
+      ## Уникален в процессе. По нему отличают владельца persistent-флага.
+      ## Unique in the process. Identifies the owner of a persistent flag.
     argLimit*: ArgLimit
     runImpl: Option[Handler]
     runCodeImpl: Option[CodeHandler]
+    runAsyncImpl: Option[AsyncHandler]
+    runCodeAsyncImpl: Option[AsyncCodeHandler]
     preRunImpl: Option[Handler]
     postRunImpl: Option[Handler]
     persPreRunImpl: Option[Handler]
@@ -88,13 +100,21 @@ type
     version*: bool
       ## Встретился `-V` / `--version` у корня с версией (и нет help).
       ## `-V` / `--version` on a root with a version (and no help).
+    seenFlags: seq[bool]
+      ## Явно указанные флаги выбранной команды, по индексу `FlagSet`.
+      ## Живёт только в этом результате: следующий `parse` начинает с нуля.
+      ## Flags of the selected command that were present, by `FlagSet` index.
+      ## Lives only on this result: the next `parse` starts clean.
+
+var nextCommandId = 0
 
 proc newCommand*(name: string, help = "", aliases: seq[string] = @[]): Command =
   ## Корень тоже создаётся здесь. Пустое имя допустимо только у корня:
   ## `add` пустое имя ребёнка отвергает.
   ## The root is created here too. An empty name is allowed only on the root:
   ## `add` rejects an empty child name.
-  result = Command(name: name, help: help, aliases: aliases)
+  inc nextCommandId
+  result = Command(name: name, help: help, aliases: aliases, id: nextCommandId)
   var seen: seq[string] = @[]
   if name.len > 0:
     seen.add name
@@ -111,8 +131,6 @@ proc newCommand*(name: string, help = "", aliases: seq[string] = @[]): Command =
 template declareHook(setName, field: untyped) =
   proc setName*(c: Command, body: Handler) =
     c.field = some(body)
-    when astToStr(field) == "runImpl":
-      c.runCodeImpl = none(CodeHandler)
 
   proc setName*[E](c: Command, body: proc(args: seq[string]): Result[void, E]) =
     ## Ошибка Result становится `raise` до записи в узел.
@@ -126,10 +144,32 @@ template declareHook(setName, field: untyped) =
           mixin toCliError
           raise r.error.toCliError()
     )
-    when astToStr(field) == "runImpl":
-      c.runCodeImpl = none(CodeHandler)
 
-declareHook(setRun, runImpl)
+proc resetRun(c: Command) =
+  ## Один run: sync/async и void/int друг друга заменяют.
+  ## One run: sync/async and void/int replace each other.
+  c.runImpl = none(Handler)
+  c.runCodeImpl = none(CodeHandler)
+  c.runAsyncImpl = none(AsyncHandler)
+  c.runCodeAsyncImpl = none(AsyncCodeHandler)
+
+proc setRun*(c: Command, body: Handler) =
+  c.resetRun()
+  c.runImpl = some(body)
+
+proc setRun*[T, E](c: Command, body: proc(args: seq[string]): Result[T, E]) =
+  ## `Err` становится `raise`. Успешное `T` отбрасывается и не является
+  ## кодом выхода: код выхода — только обычный `int`.
+  ## `Err` becomes `raise`. A successful `T` is discarded and is not an exit
+  ## code: only a plain `int` is an exit code.
+  c.resetRun()
+  c.runImpl = some(
+    proc(args: seq[string]) =
+      let r = body(args)
+      if r.isErr:
+        mixin toCliError
+        raise r.error.toCliError()
+  )
 
 proc setRun*(c: Command, body: CodeHandler) =
   ## Обработчик возвращает код выхода. Заменяет обработчик без кода.
@@ -138,8 +178,21 @@ proc setRun*(c: Command, body: CodeHandler) =
   ## The handler returns the exit code. Replaces a handler without a code.
   ## `executeCode` / `tryExecuteCode` / `executeOrQuit` deliver the code;
   ## `execute` discards it.
+  c.resetRun()
   c.runCodeImpl = some(body)
-  c.runImpl = none(Handler)
+
+proc setRun*(c: Command, body: AsyncHandler) =
+  ## Асинхронный run. `execute` / `executeCode` его не ждут.
+  ## Async run. `execute` / `executeCode` do not wait for it.
+  c.resetRun()
+  c.runAsyncImpl = some(body)
+
+proc setRun*(c: Command, body: AsyncCodeHandler) =
+  ## Асинхронный run с кодом выхода. Код доставляет `executeAsync`.
+  ## Async run with an exit code. `executeAsync` delivers the code.
+  c.resetRun()
+  c.runCodeAsyncImpl = some(body)
+
 declareHook(setPreRun, preRunImpl)
 declareHook(setPostRun, postRunImpl)
 declareHook(setPersistentPreRun, persPreRunImpl)
@@ -165,9 +218,21 @@ proc ensureFits(node: Command, f: Flag) =
     ensureFits(child, f)
 
 proc spreadPersistent(node: Command, f: Flag) =
+  ## `ownerId` уже выставлен владельцем и ниже не меняется.
+  ## `ownerId` is already set by the owner and stays unchanged below.
   node.flags.add f
   for child in node.subcommands:
     spreadPersistent(child, f)
+
+proc copyDown(owner, node: Command, f: Flag) =
+  ## Копия для потомка. Свой флаг владельца получает его id;
+  ## флаг, пришедший ещё выше, сохраняет прежнего владельца.
+  ## A copy for a descendant. A flag the owner itself declared gets the
+  ## owner's id; a flag that arrived from higher up keeps that owner.
+  var g = f
+  if g.ownerId == 0:
+    g.ownerId = owner.id
+  spreadPersistent(node, g)
 
 proc add*(parent, child: Command) =
   ## Вешает ребёнка. Persistent-флаги родителя копируются ему и уже
@@ -184,7 +249,7 @@ proc add*(parent, child: Command) =
   for f in parent.flags.persistentFlags:
     ensureFits(child, f)
   for f in parent.flags.persistentFlags:
-    spreadPersistent(child, f)
+    copyDown(parent, child, f)
   parent.subcommands.add child
 
 proc findChild(parent: Command, tok: string): Option[Command] =
@@ -209,7 +274,7 @@ proc attach(c: Command, f: Flag) =
   c.flags.add f
   if f.persistent:
     for child in c.subcommands:
-      spreadPersistent(child, f)
+      copyDown(c, child, f)
 
 proc guardPolicy(name: string, required: bool, hasDefault: bool, isBool: bool) =
   if required and hasDefault:
@@ -777,9 +842,10 @@ proc scanAuto(root, cmd: Command, rest: seq[string]): tuple[help, version: bool]
   (helpVal, versionVal)
 
 proc isRunnable*(cmd: Command): bool =
-  ## Есть void- или int-обработчик. Оба делают команду рунабельной.
-  ## A void or int handler is present. Either one makes the command runnable.
-  cmd.runImpl.isSome or cmd.runCodeImpl.isSome
+  ## Есть sync- или async-обработчик, с кодом выхода или без.
+  ## A sync or async handler is present, with or without an exit code.
+  cmd.runImpl.isSome or cmd.runCodeImpl.isSome or
+    cmd.runAsyncImpl.isSome or cmd.runCodeAsyncImpl.isSome
 
 proc finishAbsent(cmd: Command, seen: seq[bool]) =
   for idx in 0 ..< cmd.flags.len:
@@ -857,9 +923,9 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
   # The last mention wins. Help wins over version.
   let (askHelp, askVersion) = scanAuto(root, current, rest)
   if askHelp:
-    return Parsed(path: path, args: @[], help: true)
+    return Parsed(path: path, args: @[], help: true, seenFlags: @[])
   if askVersion:
-    return Parsed(path: path, args: @[], version: true)
+    return Parsed(path: path, args: @[], version: true, seenFlags: @[])
 
   var seen = newSeq[bool](current.flags.len)
   var args: seq[string]
@@ -878,7 +944,31 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
       args.add tok
       inc i
   finishAbsent(current, seen)
-  Parsed(path: path, args: args)
+  Parsed(path: path, args: args, seenFlags: seen)
+
+proc changed*(parsed: Parsed, name: string): bool =
+  ## true, если флаг с длинным именем или алиасом `name` был явно указан.
+  ## Неизвестное имя — `CliSettingError`. Default и отсутствие — false.
+  ## `--flag=false` считается указанным.
+  ## true when the long name or alias `name` was given explicitly.
+  ## An unknown name is a `CliSettingError`. A default and absence are false.
+  ## `--flag=false` counts as given.
+  if parsed.path.len == 0:
+    raiseCli("unknown flag: --" & name, name)
+  let idx = parsed.path[^1].flags.findLong(name)
+  if idx.isNone:
+    raiseCli("unknown flag: --" & name, name)
+  idx.get < parsed.seenFlags.len and parsed.seenFlags[idx.get]
+
+proc changedNames*(parsed: Parsed): seq[string] =
+  ## Канонические длинные имена явно указанных флагов, в порядке регистрации.
+  ## Canonical long names of flags that were given, in registration order.
+  if parsed.path.len == 0:
+    return
+  let cmd = parsed.path[^1]
+  for i, f in cmd.flags.all:
+    if i < parsed.seenFlags.len and parsed.seenFlags[i]:
+      result.add f.name
 
 proc table(rows: seq[tuple[left, right: string]]): string =
   ## Две колонки: два пробела отступа, левая колонка по максимуму, два пробела.
@@ -897,9 +987,12 @@ proc table(rows: seq[tuple[left, right: string]]): string =
 proc trimEnd(s: string): string =
   s.strip(leading = false, chars = {'\n', ' '})
 
-proc flagRows(path: seq[Command]): seq[tuple[left, right: string]] =
+type FlagRows = object
+  local, inherited: seq[tuple[left, right: string]]
+
+proc flagRows(path: seq[Command]): FlagRows =
   let cmd = path[^1]
-  for f in cmd.flags.all:
+  proc rowOf(f: Flag): tuple[left, right: string] =
     var left = (if f.short.isSome: "-" & $f.short.get & ", " else: "    ")
     left.add "--" & f.name
     for a in f.aliases:
@@ -913,7 +1006,25 @@ proc flagRows(path: seq[Command]): seq[tuple[left, right: string]] =
       notes.add "(required)"
     elif f.defaultText.len > 0:
       notes.add "(default: " & f.defaultText & ")"
-    result.add (left, notes.join(" "))
+    (left, notes.join(" "))
+  proc ancestorRank(ownerId: int): int =
+    for i in 0 ..< path.len - 1:
+      if path[i].id == ownerId:
+        return i
+    path.len
+  var tagged: seq[tuple[rank, idx: int, row: tuple[left, right: string]]]
+  for i, f in cmd.flags.all:
+    let row = rowOf(f)
+    if f.ownerId == 0:
+      result.local.add row
+    else:
+      tagged.add (ancestorRank(f.ownerId), i, row)
+  tagged.sort proc(a, b: typeof(tagged[0])): int =
+    result = cmp(a.rank, b.rank)
+    if result == 0:
+      result = cmp(a.idx, b.idx)
+  for item in tagged:
+    result.inherited.add item.row
   proc auto(longName: string, shortCh: char, free: tuple[l, s: bool], text: string):
       tuple[left, right: string] =
     if free.l and free.s:
@@ -926,9 +1037,9 @@ proc flagRows(path: seq[Command]): seq[tuple[left, right: string]] =
     helpFree = (l: cmd.flags.findLong("help").isNone, s: cmd.flags.findShort('h').isNone)
     verFree = (l: cmd.flags.findLong("version").isNone, s: cmd.flags.findShort('V').isNone)
   if helpFree.l or helpFree.s:
-    result.add auto("help", 'h', helpFree, "show this help")
+    result.local.add auto("help", 'h', helpFree, "show this help")
   if path.len == 1 and cmd.version.len > 0 and (verFree.l or verFree.s):
-    result.add auto("version", 'V', verFree, "print version")
+    result.local.add auto("version", 'V', verFree, "print version")
 
 proc helpText*(path: seq[Command]): string =
   ## Текст help выбранной команды (последняя в `path`). Только простой
@@ -957,7 +1068,11 @@ proc helpText*(path: seq[Command]): string =
       let firstLine = child.help.splitLines()[0]
       rows.add (label, firstLine)
     blocks.add "Commands:\n" & table(rows)
-  blocks.add "Flags:\n" & table(flagRows(path))
+  let rows = flagRows(path)
+  if rows.local.len > 0:
+    blocks.add "Flags:\n" & table(rows.local)
+  if rows.inherited.len > 0:
+    blocks.add "Global Flags:\n" & table(rows.inherited)
   if cmd.epilog.len > 0:
     blocks.add trimEnd(cmd.epilog)
   blocks.join("\n\n") & "\n"
@@ -1028,6 +1143,32 @@ proc callHook(slot: Option[Handler], args: seq[string]) =
   if slot.isSome:
     slot.get()(args)
 
+proc preHooks(path: seq[Command], args: seq[string]) =
+  for anc in path[0 ..< ^1]:
+    callHook(anc.persPreRunImpl, args)
+  callHook(path[^1].preRunImpl, args)
+
+proc postHooks(path: seq[Command], args: seq[string], failure: var ref Exception) =
+  var posts: seq[Option[Handler]] = @[path[^1].postRunImpl]
+  for i in countdown(path.len - 2, 0):
+    posts.add path[i].persPostRunImpl
+  for hook in posts:
+    try:
+      callHook(hook, args)
+    except CatchableError as e:
+      if failure.isNil:
+        failure = e
+
+proc runSync(cmd: Command, args: seq[string]): int =
+  if cmd.runCodeImpl.isSome:
+    result = cmd.runCodeImpl.get()(args)
+  else:
+    callHook(cmd.runImpl, args)
+
+proc finishHooks(failure: ref Exception) =
+  if not failure.isNil:
+    raise failure
+
 proc runHooks(parsed: Parsed): int =
   ## Ошибка pre-хука обрывает всё. Post-хуки идут всегда после run; все
   ## выполняются, наружу выходит ошибка run, а если её нет — первая
@@ -1039,44 +1180,94 @@ proc runHooks(parsed: Parsed): int =
     path = parsed.path
     args = parsed.args
     cmd = path[^1]
-  for anc in path[0 ..< ^1]:
-    callHook(anc.persPreRunImpl, args)
-  callHook(cmd.preRunImpl, args)
+  preHooks(path, args)
   var failure: ref Exception = nil
   try:
-    if cmd.runCodeImpl.isSome:
-      result = cmd.runCodeImpl.get()(args)
-    else:
-      callHook(cmd.runImpl, args)
+    result = runSync(cmd, args)
   except CatchableError as e:
     failure = e
-  var posts: seq[Option[Handler]] = @[cmd.postRunImpl]
-  for i in countdown(path.len - 2, 0):
-    posts.add path[i].persPostRunImpl
-  for hook in posts:
-    try:
-      callHook(hook, args)
-    except CatchableError as e:
-      if failure.isNil:
-        failure = e
-  if not failure.isNil:
-    raise failure
+  postHooks(path, args, failure)
+  finishHooks(failure)
+
+proc runHooksAsync(parsed: Parsed): Future[int] {.async.} =
+  ## Тот же порядок, что у `runHooks`. Async-run ожидается, sync-run
+  ## вызывается напрямую. Хуки остаются синхронными.
+  ## Same order as `runHooks`. An async run is awaited, a sync run is called
+  ## directly. Hooks stay synchronous.
+  let
+    path = parsed.path
+    args = parsed.args
+    cmd = path[^1]
+  preHooks(path, args)
+  var failure: ref Exception = nil
+  try:
+    if cmd.runCodeAsyncImpl.isSome:
+      result = await cmd.runCodeAsyncImpl.get()(args)
+    elif cmd.runAsyncImpl.isSome:
+      await cmd.runAsyncImpl.get()(args)
+    else:
+      result = runSync(cmd, args)
+  except CatchableError as e:
+    failure = e
+  postHooks(path, args, failure)
+  finishHooks(failure)
+
+proc hasAsyncRun(cmd: Command): bool =
+  cmd.runAsyncImpl.isSome or cmd.runCodeAsyncImpl.isSome
+
+proc rejectAsyncRun(cmd: Command) =
+  if cmd.hasAsyncRun:
+    raiseCli("async run handler requires executeAsync")
+
+proc prepare(root: Command, tokens: seq[string]): tuple[parsed: Parsed, done: bool, code: int] =
+  ## Общая часть sync и async: разбор, help, version, проверки.
+  ## `done` — ответ уже готов, run вызывать не нужно.
+  ## Shared by sync and async: parse, help, version, checks.
+  ## `done` means the answer is ready and run must not be called.
+  result.parsed = parse(root, tokens)
+  if result.parsed.version:
+    stdout.write versionText(root)
+    result.done = true
+    return
+  if result.parsed.help or result.parsed.wantsHelp:
+    stdout.write helpText(result.parsed)
+    result.done = true
+    return
+  checkCommand(result.parsed.path[^1], result.parsed.args)
+  checkArgs(result.parsed.path[^1], result.parsed.args)
 
 proc executeCode*(root: Command, tokens: seq[string] = commandLineParams()): int =
   ## Как `execute`, но возвращает код выхода int-обработчика (0, если
-  ## обработчик без кода или его нет).
+  ## обработчик без кода или его нет). Async-run сюда не входит:
+  ## `waitFor` не вызывается.
   ## Like `execute`, but returns the exit code of an int handler (0 when the
-  ## handler has no code or there is none).
-  let parsed = parse(root, tokens)
-  if parsed.version:
-    stdout.write versionText(root)
-    return 0
-  if parsed.help or parsed.wantsHelp:
-    stdout.write helpText(parsed)
-    return 0
-  checkCommand(parsed.path[^1], parsed.args)
-  checkArgs(parsed.path[^1], parsed.args)
-  runHooks(parsed)
+  ## handler has no code or there is none). An async run does not run here:
+  ## `waitFor` is not called.
+  let step = prepare(root, tokens)
+  if step.done:
+    return step.code
+  rejectAsyncRun(step.parsed.path[^1])
+  runHooks(step.parsed)
+
+proc executeAsync*(root: Command, tokens: seq[string] = commandLineParams()): Future[int] {.async.} =
+  ## Как `executeCode`, но умеет async-run. Sync-run тоже выполняет.
+  ## `waitFor` внутри sync API не вызывается.
+  ## Like `executeCode`, but it can run an async handler. A sync handler
+  ## runs here too. Sync APIs never call `waitFor`.
+  let step = prepare(root, tokens)
+  if step.done:
+    return step.code
+  result = await runHooksAsync(step.parsed)
+
+proc tryExecuteAsync*(
+    root: Command, tokens: seq[string] = commandLineParams()
+): Future[Result[int, ref CliError]] {.async.} =
+  ## `tryExecuteCode` для async-run. Ловит только `CliError`.
+  ## `tryExecuteCode` for an async run. Catches only `CliError`.
+  try:
+    ok(await executeAsync(root, tokens))
+  except CliError as e:
+    err(e)
 
 proc execute*(root: Command, tokens: seq[string] = commandLineParams()) =
   ## Разбор, неизвестная команда, лимит, хуки. Ошибку CLI не печатает и
@@ -1124,3 +1315,5 @@ proc executeOrQuit*(
     e.gracefulHandle(prefix)
   if code != 0:
     quit code
+
+include "complete.nim"

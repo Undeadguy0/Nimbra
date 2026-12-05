@@ -191,6 +191,123 @@ suite "help request":
     check failed.error of UnknownCommandError
     check (ref UnknownCommandError)(failed.error).word == "x"
 
+suite "global flags":
+  test "root help has no Global Flags section":
+    check "Global Flags:" notin sample().helpText()
+    check "Global Flags:" notin newCommand("tool").helpText()
+
+  test "child help puts a root persistent flag under Global Flags":
+    var config = ""
+    let root = newCommand("app")
+    root.addFlag("config", config, persistent = true, help = "config file")
+    let child = newCommand("child", help = "the child")
+    root.add child
+    let text = root.helpText(@["child"])
+    check text == lines([
+      "the child",
+      "",
+      "Usage:",
+      "  app child [flags]",
+      "",
+      "Flags:",
+      "  -h, --help  show this help",
+      "",
+      "Global Flags:",
+      "      --config <string>  config file",
+    ])
+    check root.helpText(@["child"]) == root.parse(@["child", "--help"]).helpText
+    let flagsAt = text.find("Flags:\n")
+    let globalAt = text.find("Global Flags:\n")
+    let flagsBody = text[flagsAt ..< globalAt]
+    check "--config" notin flagsBody
+    check "-h, --help" in flagsBody
+
+  test "grandchild lists inherited flags from root toward parent":
+    var
+      config = ""
+      color = ""
+      verbose = false
+    let root = newCommand("app")
+    root.addFlag("config", config, persistent = true, help = "config file")
+    let mid = newCommand("mid")
+    mid.addFlag("color", color, persistent = true, help = "color")
+    let leaf = newCommand("leaf")
+    leaf.addFlag("verbose", verbose, short = some('v'), help = "detailed output")
+    mid.add leaf
+    root.add mid
+    check root.helpText(@["mid", "leaf"]) == lines([
+      "Usage:",
+      "  app mid leaf [flags]",
+      "",
+      "Flags:",
+      "  -v, --verbose  detailed output",
+      "  -h, --help     show this help",
+      "",
+      "Global Flags:",
+      "      --config <string>  config file",
+      "      --color <string>   color",
+    ])
+
+  test "an empty root name still puts a persistent flag in Global Flags":
+    var cfg = ""
+    let root = newCommand("")
+    root.addFlag("config", cfg, persistent = true)
+    let child = newCommand("child")
+    root.add child
+    let text = root.helpText(@["child"])
+    check "Global Flags:" in text
+    check "--config" notin text.split("Global Flags:")[0]
+
+  test "identical command names keep root before parent":
+    var
+      rootFlag = false
+      midFlag = false
+    let root = newCommand("a")
+    root.addFlag("root-flag", rootFlag, persistent = true)
+    let mid = newCommand("a")
+    mid.addFlag("mid-flag", midFlag, persistent = true)
+    let leaf = newCommand("a")
+    mid.add leaf
+    root.add mid
+    let globalPart = root.helpText(@["a", "a"]).split("Global Flags:")[1]
+    check globalPart.find("--root-flag") >= 0
+    check globalPart.find("--root-flag") < globalPart.find("--mid-flag")
+
+  test "no local flags and no automatic help omits Flags":
+    var
+      help = false
+      hh = 0
+    let root = newCommand("app")
+    root.addFlag("help", help, persistent = true)
+    root.addFlag("hh", hh, short = some('h'), persistent = true)
+    let child = newCommand("child")
+    root.add child
+    let text = root.helpText(@["child"])
+    check "\nFlags:\n" notin text
+    check "Global Flags:" in text
+
+  test "own and inherited flags stay in separate sections":
+    var
+      config = ""
+      verbose = false
+    let root = newCommand("app")
+    root.addFlag("config", config, persistent = true, help = "config file")
+    let child = newCommand("child")
+    child.addFlag("verbose", verbose, short = some('v'), help = "detailed output")
+    root.add child
+    check child.helpText == lines([
+      "Usage:",
+      "  child [flags]",
+      "",
+      "Flags:",
+      "  -v, --verbose  detailed output",
+      "  -h, --help     show this help",
+      "",
+      "Global Flags:",
+      "      --config <string>  config file",
+    ])
+
+suite "help request":
   test "required flag does not block help of an unrunnable command":
     var
       ran = false

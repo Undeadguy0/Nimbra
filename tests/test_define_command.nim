@@ -1,4 +1,8 @@
+import std/asyncdispatch
 import std/options
+import std/os
+import std/osproc
+import std/strutils
 import std/unittest
 import results
 import nimbra
@@ -155,3 +159,157 @@ suite "defineCommand":
     defineCommand(onlyParts, onlyCmd)
     check onlyCmd.tryExecute(@["--only", "a,b", "--only=c"]).isOk
     check onlySeen == @["a", "b", "c"]
+
+proc calcInt(name: string): Result[int, string] =
+  if name == "bad":
+    return err("nope")
+  ok(7)
+
+proc calcText(name: string): Result[string, string] =
+  if name == "bad":
+    return err("lost")
+  ok("kept")
+
+proc serve() {.aliases: ["s", "srv"], help: "start the server".} =
+  discard
+
+proc serveOne() {.aliases: "s", help: "one alias".} =
+  discard
+
+proc serveNone() {.aliases: [], help: "no alias".} =
+  discard
+
+proc documented(
+    port: int = 1
+) {.help: "start", epilog: "Exit codes: 0 ok, 1 error", argsHint: "<port>".} =
+  discard
+
+var
+  persistVerbose = false
+  persistTags: seq[string]
+  persistHost = ""
+
+proc withPersistent(
+    verbose {.persistent.}: bool,
+    tags {.persistent.}: seq[string],
+    host {.persistent.}: Option[string],
+) =
+  persistVerbose = verbose
+  persistTags = tags
+  if host.isSome:
+    persistHost = host.get
+  else:
+    persistHost = "none"
+
+suite "defineCommand parity":
+  test "Result[int] raises Err and does not use Ok as the exit code":
+    defineCommand(calcInt, calcCmd)
+    check calcCmd.tryExecute(@["--name", "a"]).isOk
+    check calcCmd.tryExecuteCode(@["--name", "a"]).get == 0
+    check calcCmd.tryExecute(@["--name", "bad"]).error.msg == "nope"
+
+  test "Result[string] does not drop Err":
+    defineCommand(calcText, textCmd)
+    check textCmd.tryExecute(@["--name", "a"]).isOk
+    check textCmd.tryExecute(@["--name", "bad"]).error.msg == "lost"
+
+  test "aliases list, string, and empty list":
+    defineCommand(serve, serveCmd)
+    let root = newCommand("app")
+    root.add serveCmd
+    check "serve, s, srv  start the server" in root.helpText()
+    check root.tryExecute(@["serve"]).isOk
+    check root.tryExecute(@["s"]).isOk
+    check root.tryExecute(@["srv"]).isOk
+
+    defineCommand(serveOne, oneCmd)
+    let oneRoot = newCommand("app")
+    oneRoot.add oneCmd
+    check oneRoot.tryExecute(@["s"]).isOk
+    check "serveOne, s  one alias" in oneRoot.helpText()
+
+    defineCommand(serveNone, noneCmd)
+    check noneCmd.helpText() ==
+      "no alias\n\nUsage:\n  serveNone [flags]\n\nFlags:\n  -h, --help  show this help\n"
+
+  test "empty alias and duplicate alias do not compile":
+    check not compiles(
+      block:
+        proc bad() {.aliases: [""].} = discard
+        defineCommand(bad, badCmd)
+    )
+    check not compiles(
+      block:
+        proc bad() {.aliases: ["a", "a"].} = discard
+        defineCommand(bad, badCmd)
+    )
+
+  test "persistent flag is visible on a child added afterwards":
+    defineCommand(withPersistent, app)
+    let child = newCommand("child")
+    child.setRun proc(args: seq[string]) = discard
+    app.add child
+    check app.tryExecute(@["--verbose", "--tags", "a", "--host", "box"]).isOk
+    check persistVerbose
+    check persistTags == @["a"]
+    check persistHost == "box"
+    let childParsed = app.parse(@["child", "--verbose=false", "--tags", "b", "--host", "other"])
+    check childParsed.changed("verbose")
+    check childParsed.changed("tags")
+    check childParsed.changed("host")
+    check "Global Flags:" in app.helpText(@["child"])
+
+  test "async procedures are rejected at compile time":
+    check not compiles(
+      block:
+        proc badAsync() {.async.} =
+          discard
+        defineCommand(badAsync, badCmd)
+    )
+    check not compiles(
+      block:
+        proc badFuture(): Future[void] =
+          let pending = newFuture[void]()
+          complete(pending)
+          pending
+        defineCommand(badFuture, badCmd)
+    )
+    check not compiles(
+      block:
+        proc badInt(): Future[int] =
+          let pending = newFuture[int]()
+          complete(pending, 1)
+          pending
+        defineCommand(badInt, badCmd)
+    )
+    check not compiles(
+      block:
+        proc badNested(): Future[Result[void, string]] =
+          let pending = newFuture[Result[void, string]]()
+          complete(pending, ok())
+          pending
+        defineCommand(badNested, badCmd)
+    )
+
+  test "async rejection tells the caller to use setRun":
+    let
+      dir = getTempDir() / "nimbra-async-reject"
+      file = dir / "bad.nim"
+      src = currentSourcePath().parentDir.parentDir / "src"
+    createDir(dir)
+    writeFile(file, """
+import nimbra
+import std/asyncdispatch
+proc badAsync() {.async.} = discard
+defineCommand(badAsync, badCmd)
+""")
+    let (output, code) = execCmdEx(quoteShellCommand([
+      getCurrentCompilerExe(), "check", "--hints:off", "--path:" & src, file,
+    ]))
+    check code != 0
+    check "setRun" in output
+
+  test "epilog and argsHint land in help":
+    defineCommand(documented, docCmd)
+    check docCmd.helpText() ==
+      "start\n\nUsage:\n  documented [flags] <port>\n\nFlags:\n      --port <int>  (default: 1)\n  -h, --help        show this help\n\nExit codes: 0 ok, 1 error\n"

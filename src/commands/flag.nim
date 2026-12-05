@@ -23,6 +23,9 @@ type
     short*: Option[char]
     help*: string
     persistent*: bool
+    ownerId*: int
+      ## 0 — флаг этой команды. Иначе id предка, которому флаг принадлежал.
+      ## 0 means the command owns the flag. Otherwise the ancestor's id.
     takesValue*: bool
     hint*: string
       ## Плейсхолдер значения в help (`int`, `Fast|Slow`). Пусто у bool.

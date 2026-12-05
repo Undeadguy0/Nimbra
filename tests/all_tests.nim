@@ -1,5 +1,6 @@
 {.push warning[UnusedImport]: off.}
 import test_values, test_flags, test_parse, test_hooks, test_define_command,
   test_pathutils, test_examples, test_readme, test_interspersed, test_list_sep,
-  test_exit_codes, test_help, test_auto_flags
+  test_exit_codes, test_help, test_auto_flags, test_changed, test_async,
+  test_completion
 {.pop.}
