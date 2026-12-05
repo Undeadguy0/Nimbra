@@ -260,6 +260,8 @@ discard waitFor app.executeAsync()
 
 The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden and deprecated commands and flags are omitted.
 
+`completionScript` comes from `nimbra` or from `nimbra/commands/complete`. A direct `import nimbra/commands/command` does not provide it.
+
 Bash, zsh, fish, and PowerShell follow the words already typed. They offer the flags of that command, including persistent flags inherited from its parents, and the names and aliases of its own subcommands. A flag that belongs to another subcommand is not offered. A flag that takes a value consumes the next word, so `app --config serve` stays on `app`. After a completed `--`, no flags are offered. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
 
 ```nim
@@ -296,7 +298,7 @@ nimbra/
 │   ├── nimbra.nim          # Facade module: re-exports all public API
 │   ├── commands/           # Core command engine
 │   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
-│   │   ├── complete.nim    # Contextual completion scripts (included by command.nim)
+│   │   ├── complete.nim    # Contextual completion scripts (own module)
 │   │   ├── suggest.nim     # "did you mean" hints (Levenshtein, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: storage, lookup, and invocation of flags
 │   │   └── arg_limits.nim  # ArgLimit type and constructors (noArgs, exact, atLeast, atMost, between)
@@ -333,8 +335,9 @@ nimbra/
 
 | File | Responsibility |
 |------|----------------|
-| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `suggest`, `definecmd`, `pathutils`. This is the single public import for users. |
-| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `completionScript`. Includes `complete.nim`. |
+| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. This is the single public import for users. |
+| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `subcommands`, `aliases`, `flagSet`. Does not include completion. |
+| `commands/complete.nim` | **Completion**: `Shell`, `completionScript`. Import `nimbra` or `nimbra/commands/complete`. `import nimbra/commands/command` does not provide `completionScript`. |
 | `commands/suggest.nim` | **"did you mean"**: `levenshtein`, `suggest` (distance ≤ 2 or a prefix of length ≥ 2, at most 3, closer first), `suggestCanon` (an alias maps to the canonical name). |
 | `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance. |
 | `commands/arg_limits.nim` | **ArgLimit**: `min`/`max` bounds, constructors (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), `holds` validator. |
@@ -589,6 +592,8 @@ discard waitFor app.executeAsync()
 
 Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые и устаревшие команды и флаги не попадают в скрипт.
 
+`completionScript` берётся из `nimbra` или из `nimbra/commands/complete`. Прямой `import nimbra/commands/command` его не даёт.
+
 Bash, zsh, fish и PowerShell смотрят на уже введённые слова. Они предлагают флаги этой команды, включая persistent-флаги предков, и имена с алиасами её собственных подкоманд. Флаг другой подкоманды не предлагается. Флаг со значением забирает следующее слово, поэтому `app --config serve` остаётся на `app`. После завершённого `--` флаги не предлагаются. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
 
 ```nim
@@ -625,7 +630,7 @@ nimbra/
 │   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API
 │   ├── commands/           # Ядро команд
 │   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
-│   │   ├── complete.nim    # Контекстные скрипты completion (подключается из command.nim)
+│   │   ├── complete.nim    # Контекстные скрипты completion (отдельный модуль)
 │   │   ├── suggest.nim     # Подсказки «did you mean» (Левенштейн, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: хранение, поиск и вызов флагов
 │   │   └── arg_limits.nim  # Тип ArgLimit и конструкторы (noArgs, exact, atLeast, atMost, between)
@@ -662,8 +667,9 @@ nimbra/
 
 | Файл | Ответственность |
 |------|-----------------|
-| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `suggest`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
-| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `completionScript`. Подключает `complete.nim`. |
+| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
+| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `subcommands`, `aliases`, `flagSet`. Completion не включает. |
+| `commands/complete.nim` | **Completion**: `Shell`, `completionScript`. Импорт `nimbra` или `nimbra/commands/complete`. `import nimbra/commands/command` не даёт `completionScript`. |
 | `commands/suggest.nim` | **«did you mean»**: `levenshtein`, `suggest` (расстояние ≤ 2 или префикс длиной от 2, не больше 3, сначала более близкие), `suggestCanon` (алиас отображается в каноническое имя). |
 | `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования. |
 | `commands/arg_limits.nim` | **ArgLimit**: границы `min`/`max`, конструкторы (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), валидатор `holds`. |

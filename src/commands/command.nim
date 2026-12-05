@@ -167,6 +167,21 @@ proc newCommand*(
       raiseCli(msg)
     seen.add a
 
+proc subcommands*(c: Command): seq[Command] =
+  ## Дети в порядке регистрации. Список — копия, команды те же.
+  ## Children in registration order. The list is a copy; the commands are the same.
+  c.subcommands
+
+proc aliases*(c: Command): seq[string] =
+  ## Алиасы в порядке регистрации.
+  ## Aliases in registration order.
+  c.aliases
+
+proc flagSet*(c: Command): FlagSet =
+  ## Флаги команды, включая унаследованные persistent.
+  ## The command's flags, including inherited persistent flags.
+  c.flags
+
 template declareHook(setName, field: untyped) =
   proc setName*(c: Command, body: Handler) =
     c.field = some(body)
@@ -1490,5 +1505,3 @@ proc executeOrQuit*(
     e.gracefulHandle(prefix, root.err)
   if code != 0:
     quit code
-
-include "complete.nim"

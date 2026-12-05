@@ -1,7 +1,15 @@
-## Генерация completion-скриптов. Файл подключается из command.nim.
+## Генерация completion-скриптов. Отдельный модуль: `command` его не импортирует.
 ## bash, zsh, fish и pwsh идут по пути команды. Nushell — отдельный extern.
-## Completion scripts. This file is included from command.nim.
+## `import nimbra/commands/command` этот модуль не подключает.
+## Completion scripts. A standalone module: `command` does not import it.
 ## bash, zsh, fish, and pwsh follow the command path. Nushell emits one extern.
+## `import nimbra/commands/command` does not include this module.
+
+import std/options
+import std/strutils
+import ../exceptions
+import ./command
+import ./flag
 
 type
   Shell* = enum
@@ -79,7 +87,7 @@ proc fillCompNode(c, root: Command, path: seq[string]): CompNode =
   ## Words at this command: its flags, automatic help/version, and child names.
   result.path = path
   var seen: seq[string]
-  let flags = c.flags.all
+  let flags = c.flagSet.all
   for f in flags:
     if f.hidden or f.deprecated.len > 0:
       continue
@@ -423,7 +431,7 @@ proc nushellScript(root: Command): string =
   var script = ""
   proc emit(c: Command, names: seq[string]) =
     script.add "export extern " & quoteNu(names.join(" ")) & " [\n"
-    for f in c.flags.all:
+    for f in c.flagSet.all:
       if f.hidden or f.deprecated.len > 0:
         continue
       script.add "  " & nuFlag(f) & "\n"
@@ -432,7 +440,7 @@ proc nushellScript(root: Command): string =
         if f.takesValue:
           line.add ": " & nuType(f.hint)
         script.add "  " & line & "\n"
-    let flags = c.flags.all
+    let flags = c.flagSet.all
     let helpLine = nuAuto("help", 'h', not hasLong(flags, "help"), not hasShort(flags, 'h'))
     if helpLine.len > 0:
       script.add "  " & helpLine & "\n"
