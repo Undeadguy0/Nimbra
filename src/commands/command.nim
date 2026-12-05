@@ -76,6 +76,17 @@ type
     hidden*: bool
       ## Не попадает в help родителя и в completion. Вызов по имени работает.
       ## Left out of the parent's help and of completion. Calling it by name works.
+    `out`*: File
+      ## Куда пишутся help и version. Берётся только у корня, переданного в
+      ## `execute*`. Потоки детей не используются. Библиотека файл не закрывает.
+      ## Where help and version are written. Only the root passed to
+      ## `execute*` is read. Child streams are not used. The library does not close the file.
+    err*: File
+      ## Куда `executeOrQuit` пишет текст ошибки. Тоже только корень.
+      ## Where `executeOrQuit` writes the error text. The root only.
+    silenceErrors*: bool
+      ## `executeOrQuit` не печатает текст ошибки. Код выхода сохраняется.
+      ## `executeOrQuit` does not print the error text. The exit code is kept.
     aliases: seq[string]
     id: int
       ## Уникален в процессе. По нему отличают владельца persistent-флага.
@@ -122,7 +133,8 @@ proc newCommand*(
   ## and completion, not from parsing.
   inc nextCommandId
   result = Command(
-    name: name, help: help, aliases: aliases, id: nextCommandId, hidden: hidden
+    name: name, help: help, aliases: aliases, id: nextCommandId, hidden: hidden,
+    `out`: stdout, err: stderr,
   )
   var seen: seq[string] = @[]
   if name.len > 0:
@@ -1246,11 +1258,11 @@ proc prepare(root: Command, tokens: seq[string]): tuple[parsed: Parsed, done: bo
   ## `done` means the answer is ready and run must not be called.
   result.parsed = parse(root, tokens)
   if result.parsed.version:
-    stdout.write versionText(root)
+    root.out.write versionText(root)
     result.done = true
     return
   if result.parsed.help or result.parsed.wantsHelp:
-    stdout.write helpText(result.parsed)
+    root.out.write helpText(result.parsed)
     result.done = true
     return
   checkCommand(result.parsed.path[^1], result.parsed.args)
@@ -1321,18 +1333,22 @@ proc executeOrQuit*(
     root: Command, tokens: seq[string] = commandLineParams(), prefix = ""
 ) =
   ## Единственная точка `quit`. В тестах не вызывать.
-  ## Ошибка CLI: `prefix` и текст в stderr, выход с `exitCode(err)`
+  ## Ошибка CLI: `prefix` и текст в `root.err`, выход с `exitCode(err)`
   ## (ошибки использования — 2, остальные — 1, либо `err.code`).
+  ## `silenceErrors` убирает текст, код остаётся.
   ## Успех: если int-обработчик вернул не 0, выход с этим кодом.
   ## The only `quit`. Do not call it from tests.
-  ## A CLI error: `prefix` and the text on stderr, exit with `exitCode(err)`
+  ## A CLI error: `prefix` and the text on `root.err`, exit with `exitCode(err)`
   ## (usage errors 2, others 1, or `err.code`).
+  ## `silenceErrors` drops the text and keeps the code.
   ## Success: if an int handler returned non-zero, exit with that code.
   var code = 0
   try:
     code = executeCode(root, tokens)
   except CliError as e:
-    e.gracefulHandle(prefix)
+    if root.silenceErrors:
+      quit exitCode(e)
+    e.gracefulHandle(prefix, root.err)
   if code != 0:
     quit code
 

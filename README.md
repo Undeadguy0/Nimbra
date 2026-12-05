@@ -210,7 +210,9 @@ Global Flags:
 
 - `execute` raises a `CliError` descendant and neither prints nor exits.
 - `tryExecute` returns `Result[void, ref CliError]`; other exceptions are not caught.
-- `executeOrQuit(prefix = "")` prints `prefix & $err` to stderr and exits with `exitCode(err)`; if an int handler returned a non-zero code, it exits with that code.
+- `executeOrQuit(prefix = "")` prints `prefix & $err` to `root.err` (stderr by default) and exits with `exitCode(err)`; if an int handler returned a non-zero code, it exits with that code. `root.silenceErrors = true` skips the text and keeps the code.
+- Help and version are written to `root.out` (stdout by default). Only the root passed to `execute*` is used: a child's `out` / `err` is ignored. The library does not close these files.
+- `printError(err, prefix, file)` writes the same line and returns the exit code without quitting. `gracefulHandle` calls it and then quits.
 - Exit codes: `err.code` when set (`newCliError("unknown preset", 3)`, or assign `code` on your own `CliError` subtype); otherwise 2 for usage errors (`ParsingFlagError`, `MissingFlagError`, `UnknownCommandError`, `ArgCountError`) and 1 for everything else.
 - A run handler may return `int`: `setRun(proc(args: seq[string]): int = 0)` (or an `int` result in `defineCommand`). Read it with `executeCode` / `tryExecuteCode`; `execute` discards it.
 - A `ValueError` raised by your own `fromString` becomes a `ParsingFlagError` for that flag.
@@ -328,7 +330,7 @@ nimbra/
 | `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `completionScript`. Includes `complete.nim`. |
 | `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance. |
 | `commands/arg_limits.nim` | **ArgLimit**: `min`/`max` bounds, constructors (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), `holds` validator. |
-| `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `gracefulHandle`, `toCliError` for Result interop. |
+| `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `printError`, `gracefulHandle`, `toCliError` for Result interop. |
 | `stdconv.nim` | **Built-in parsers**: `CliValue` concept (`fromString(typedesc[T], string)`), `argHint` for help, `fromString` overloads for `int`, `uint`, `float`, `char`, `string`, `bool`, enums, `IpAddress`. |
 | `pathutils.nim` | **Path flag types**: distinct `FreePath` (parent dir exists, path does not), `DirPath`, `FilePath`, `SymPath`; `fromString` resolves a relative path against the current directory and checks it once, at input time; `toPath`, `$`. |
 | `definecmd.nim` | **Cligen-like macro**: `defineCommand` builds a command from a procedure (`newCommand` + `addFlag` + `setRun`). Pragmas: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` raises `Err` and discards `T`. A plain `int` is the exit code. Async handlers are manual. |
@@ -529,7 +531,9 @@ Global Flags:
 
 - `execute` кидает наследника `CliError`, ничего не печатает и не завершает процесс.
 - `tryExecute` возвращает `Result[void, ref CliError]`; прочие исключения не перехватываются.
-- `executeOrQuit(prefix = "")` печатает `prefix & $err` в stderr и выходит с `exitCode(err)`; если int-обработчик вернул не 0, выходит с этим кодом.
+- `executeOrQuit(prefix = "")` печатает `prefix & $err` в `root.err` (по умолчанию stderr) и выходит с `exitCode(err)`; если int-обработчик вернул не 0, выходит с этим кодом. `root.silenceErrors = true` убирает текст и сохраняет код.
+- Help и version пишутся в `root.out` (по умолчанию stdout). Учитывается только корень, переданный в `execute*`: `out` / `err` ребёнка игнорируются. Библиотека эти файлы не закрывает.
+- `printError(err, prefix, file)` пишет ту же строку и возвращает код выхода, не завершая процесс. `gracefulHandle` вызывает её и делает `quit`.
 - Коды выхода: `err.code`, если задан (`newCliError("unknown preset", 3)` или присвоить `code` у своего наследника `CliError`); иначе 2 для ошибок использования (`ParsingFlagError`, `MissingFlagError`, `UnknownCommandError`, `ArgCountError`) и 1 для остальных.
 - Обработчик run может возвращать `int`: `setRun(proc(args: seq[string]): int = 0)` (или `int` в `defineCommand`). Код читают `executeCode` / `tryExecuteCode`; `execute` его отбрасывает.
 - `ValueError` из вашего `fromString` превращается в `ParsingFlagError` этого флага.
@@ -647,7 +651,7 @@ nimbra/
 | `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `completionScript`. Подключает `complete.nim`. |
 | `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования. |
 | `commands/arg_limits.nim` | **ArgLimit**: границы `min`/`max`, конструкторы (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), валидатор `holds`. |
-| `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `gracefulHandle`, `toCliError` для работы с Result. |
+| `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `printError`, `gracefulHandle`, `toCliError` для работы с Result. |
 | `stdconv.nim` | **Встроенные парсеры**: концепт `CliValue` (`fromString(typedesc[T], string)`), `argHint` для help, перегрузки `fromString` для `int`, `uint`, `float`, `char`, `string`, `bool`, перечисления, `IpAddress`. |
 | `pathutils.nim` | **Типы путей для флагов**: distinct `FreePath` (родитель существует, сам путь — нет), `DirPath`, `FilePath`, `SymPath`; `fromString` разрешает относительный путь от текущего каталога и проверяет его один раз, при вводе; `toPath`, `$`. |
 | `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` строит команду из процедуры (`newCommand` + `addFlag` + `setRun`). Прагмы: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` пробрасывает `Err` и отбрасывает `T`. Код выхода — обычный `int`. Async задаётся вручную. |

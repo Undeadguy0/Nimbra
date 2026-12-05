@@ -161,10 +161,15 @@ proc exitCode*(err: ref CliError): int =
   else:
     1
 
-proc gracefulHandle*(err: ref CliError, prefix = "") {.noreturn.} =
+proc printError*(err: ref CliError, prefix = "", file: File = stderr): int =
+  ## Пишет `prefix & $err` в `file` и возвращает код выхода. Процесс не завершает.
+  ## Writes `prefix & $err` to `file` and returns the exit code. Does not exit.
+  file.writeLine prefix & $err
+  exitCode(err)
+
+proc gracefulHandle*(err: ref CliError, prefix = "", file: File = stderr) {.noreturn.} =
   ## Граница процесса. Кроме `executeOrQuit` этот выход никому не нужен.
-  ## Текст — в stderr, перед ним `prefix`; код — `exitCode(err)`.
+  ## Текст пишет `printError` в `file` (по умолчанию stderr), затем `quit`.
   ## Process boundary. Nothing but `executeOrQuit` needs this exit.
-  ## The text goes to stderr after `prefix`; the code is `exitCode(err)`.
-  stderr.writeLine prefix & $err
-  quit exitCode(err)
+  ## `printError` writes the text to `file` (stderr by default), then `quit`.
+  quit printError(err, prefix, file)
