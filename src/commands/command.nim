@@ -38,12 +38,12 @@ import std/options
 import std/os
 from std/parseutils import parseFloat
 import std/strutils
-import std/sequtils
 import results
 import ../exceptions
 import ../stdconv
 import arg_limits
 import flag
+import suggest
 
 
 type
@@ -624,8 +624,22 @@ proc isFlagToken(cmd: Command, tok: string): bool =
 proc missingValue(flagName, raw: string) {.noreturn.} =
   raise newParsingFlagError("missing value", raw = raw, flag = flagName)
 
-proc unknownFlag(flagName, raw: string, isShort = false) {.noreturn.} =
-  raise newParsingFlagError("unknown flag", raw = raw, flag = flagName, isShort = isShort)
+proc flagHintRows(cmd: Command): seq[tuple[text, canon: string]] =
+  for f in cmd.flags.all:
+    if f.hidden or f.deprecated.len > 0:
+      continue
+    let canon = "--" & f.name
+    result.add (canon, canon)
+    for a in f.aliases:
+      result.add ("--" & a, canon)
+
+proc unknownFlag(cmd: Command, flagName, raw: string, isShort = false) {.noreturn.} =
+  var hints: seq[string]
+  if not isShort and flagName.len > 0:
+    hints = suggestCanon("--" & flagName, flagHintRows(cmd))
+  raise newParsingFlagError(
+    "unknown flag", raw = raw, flag = flagName, isShort = isShort, suggestions = hints
+  )
 
 proc takeNext(tokens: seq[string], i: var int, flagName, raw: string): string =
   if i + 1 >= tokens.len or tokens[i + 1] == "--":
@@ -724,7 +738,7 @@ proc parseLong(
 ) =
   var (key, raw, hasEq) = splitLong(tok)
   if key.len == 0:
-    unknownFlag("", tok)
+    unknownFlag(cmd, "", tok)
   if key == "help" and autoHelpLong(cmd):
     discard autoBool("help", raw, hasEq)
     inc i
@@ -735,7 +749,7 @@ proc parseLong(
     return
   let idxOpt = cmd.flags.findLong(key)
   if idxOpt.isNone:
-    unknownFlag(key, tok)
+    unknownFlag(cmd, key, tok)
   let idx = idxOpt.get
   let canonical = cmd.flags.longName(idx)
   if cmd.flags.takesValue(idx):
@@ -777,7 +791,7 @@ proc parseShort(
       continue
     let idxOpt = cmd.flags.findShort(ch)
     if idxOpt.isNone:
-      unknownFlag($ch, tok, isShort = true)
+      unknownFlag(cmd, $ch, tok, isShort = true)
     let idx = idxOpt.get
     let canonical = cmd.flags.longName(idx)
     if cmd.flags.takesValue(idx):
@@ -1164,6 +1178,8 @@ proc helpText*(path: seq[Command]): string =
 proc helpText*(parsed: Parsed): string =
   helpText(parsed.path)
 
+proc unknownCommand(cmd: Command, word: string): ref UnknownCommandError
+
 proc helpText*(root: Command, names: seq[string] = @[]): string =
   ## Help по имени пути без разбора флагов: `helpText(root, @["set"])`.
   ## Help by a name path, without parsing flags: `helpText(root, @["set"])`.
@@ -1171,7 +1187,7 @@ proc helpText*(root: Command, names: seq[string] = @[]): string =
   for n in names:
     let child = findChild(path[^1], n)
     if child.isNone:
-      raise newUnknownCommandError(n, path[^1].name, path[^1].subcommands.mapIt(it.name))
+      raise unknownCommand(path[^1], n)
     path.add child.get
   helpText(path)
 
@@ -1211,6 +1227,32 @@ proc checkArgs(cmd: Command, args: seq[string]) =
     cmd.argLimit.max,
   )
 
+proc commandHintRows(cmd: Command): seq[tuple[text, canon: string]] =
+  for child in cmd.subcommands:
+    if child.hidden or child.deprecated.len > 0:
+      continue
+    result.add (child.name, child.name)
+    for a in child.aliases:
+      result.add (a, child.name)
+
+proc visibleCommandNames(cmd: Command): seq[string] =
+  for child in cmd.subcommands:
+    if child.hidden or child.deprecated.len > 0:
+      continue
+    result.add child.name
+
+proc unknownCommand(cmd: Command, word: string): ref UnknownCommandError =
+  ## Имена и алиасы участвуют в поиске, в тексте — каноническое имя.
+  ## Скрытые и устаревшие команды не предлагаются.
+  ## Names and aliases are searched; the text shows the canonical name.
+  ## Hidden and deprecated commands are not offered.
+  let names = visibleCommandNames(cmd)
+  result = newUnknownCommandError(word, cmd.name, names)
+  let hints = suggestCanon(word, commandHintRows(cmd))
+  if hints != result.suggestions:
+    result.suggestions = hints
+    result.msg = unknownCommandMessage(word, cmd.name, names, hints)
+
 proc checkCommand(cmd: Command, args: seq[string]) =
   ## Родитель без своего run позиционные не принимает: первый из них —
   ## опечатка в имени подкоманды.
@@ -1218,10 +1260,7 @@ proc checkCommand(cmd: Command, args: seq[string]) =
   ## mistyped subcommand name.
   if args.len == 0 or cmd.subcommands.len == 0 or cmd.isRunnable:
     return
-  var names: seq[string]
-  for child in cmd.subcommands:
-    names.add child.name
-  raise newUnknownCommandError(args[0], cmd.name, names)
+  raise unknownCommand(cmd, args[0])
 
 proc callHook(slot: Option[Handler], args: seq[string]) =
   if slot.isSome:

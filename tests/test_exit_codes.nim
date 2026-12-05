@@ -254,7 +254,7 @@ suite "executeOrQuit":
     let unknown = run(bin, ["nope"])
     check unknown.code == 2
     check unknown.stderr ==
-      "demo: error: unknown command 'nope' for 'demo'; available: boom, code, need, fine\n"
+      "demo: error: unknown command 'nope' for 'demo'; available: boom, code, need, fine; did you mean: code?\n"
     let flag = run(bin, ["fine", "-z"])
     check flag.code == 2
     check "-z" in flag.stderr

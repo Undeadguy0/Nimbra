@@ -218,6 +218,7 @@ Global Flags:
 - Exit codes: `err.code` when set (`newCliError("unknown preset", 3)`, or assign `code` on your own `CliError` subtype); otherwise 2 for usage errors (`ParsingFlagError`, `MissingFlagError`, `UnknownCommandError`, `ArgCountError`) and 1 for everything else.
 - A run handler may return `int`: `setRun(proc(args: seq[string]): int = 0)` (or an `int` result in `defineCommand`). Read it with `executeCode` / `tryExecuteCode`; `execute` discards it.
 - A `ValueError` raised by your own `fromString` becomes a `ParsingFlagError` for that flag.
+- An unknown command and an unknown long flag append `; did you mean: name, other?` when a visible name or alias is within Levenshtein distance 2, or when the typed word has at least 2 characters and is a prefix of a candidate. At most three names: closer first, then registration order. A typo in an alias suggests the canonical command or `--flag`. A short unknown flag (`-z`) and a value that fails to parse get no hint. Hidden and deprecated names are not candidates. The same names are on `UnknownCommandError.suggestions` and `ParsingFlagError.suggestions`. `suggest` and `levenshtein` are public. The suffix is part of `$err`, so a message that used to end at the available list can now continue with the hint.
 
 ### Hook order
 
@@ -296,6 +297,7 @@ nimbra/
 │   ├── commands/           # Core command engine
 │   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
 │   │   ├── complete.nim    # Static shell completion scripts (included by command.nim)
+│   │   ├── suggest.nim     # "did you mean" hints (Levenshtein, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: storage, lookup, and invocation of flags
 │   │   └── arg_limits.nim  # ArgLimit type and constructors (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # CLI error hierarchy (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
@@ -319,7 +321,8 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version as bool flags: =, clusters, false, last mention
 │   ├── test_changed.nim    # Explicit flag presence: changed / changedNames
 │   ├── test_async.nim      # Async run handlers, executeAsync / tryExecuteAsync
-│   └── test_completion.nim # Static completion scripts for bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Static completion scripts for bash, zsh, fish, pwsh, nushell
+│   └── test_suggest.nim    # "did you mean" for commands and long flags
 ├── examples/               # Example applications
 │   └── simple_calc/        # Simple calculator CLI example
 ├── nimbra.nimble           # Nimble package manifest
@@ -330,11 +333,12 @@ nimbra/
 
 | File | Responsibility |
 |------|----------------|
-| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `definecmd`, `pathutils`. This is the single public import for users. |
+| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `suggest`, `definecmd`, `pathutils`. This is the single public import for users. |
 | `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `completionScript`. Includes `complete.nim`. |
+| `commands/suggest.nim` | **"did you mean"**: `levenshtein`, `suggest` (distance ≤ 2 or a prefix of length ≥ 2, at most 3, closer first), `suggestCanon` (an alias maps to the canonical name). |
 | `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance. |
 | `commands/arg_limits.nim` | **ArgLimit**: `min`/`max` bounds, constructors (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), `holds` validator. |
-| `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `printError`, `gracefulHandle`, `toCliError` for Result interop. |
+| `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw + suggestions), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `printError`, `gracefulHandle`, `toCliError` for Result interop. |
 | `stdconv.nim` | **Built-in parsers**: `CliValue` concept (`fromString(typedesc[T], string)`), `argHint` for help, `fromString` overloads for `int`, `uint`, `float`, `char`, `string`, `bool`, enums, `IpAddress`. |
 | `pathutils.nim` | **Path flag types**: distinct `FreePath` (parent dir exists, path does not), `DirPath`, `FilePath`, `SymPath`; `fromString` resolves a relative path against the current directory and checks it once, at input time; `toPath`, `$`. |
 | `definecmd.nim` | **Cligen-like macro**: `defineCommand` builds a command from a procedure (`newCommand` + `addFlag` + `setRun`). Pragmas: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` raises `Err` and discards `T`. A plain `int` is the exit code. Async handlers are manual. |
@@ -543,6 +547,7 @@ Global Flags:
 - Коды выхода: `err.code`, если задан (`newCliError("unknown preset", 3)` или присвоить `code` у своего наследника `CliError`); иначе 2 для ошибок использования (`ParsingFlagError`, `MissingFlagError`, `UnknownCommandError`, `ArgCountError`) и 1 для остальных.
 - Обработчик run может возвращать `int`: `setRun(proc(args: seq[string]): int = 0)` (или `int` в `defineCommand`). Код читают `executeCode` / `tryExecuteCode`; `execute` его отбрасывает.
 - `ValueError` из вашего `fromString` превращается в `ParsingFlagError` этого флага.
+- Неизвестная команда и неизвестный длинный флаг дописывают `; did you mean: name, other?`, если видимое имя или алиас на расстоянии Левенштейна не больше 2, либо набранное слово длиной от 2 символов является префиксом кандидата. Не больше трёх имён: сначала более близкие, при равном расстоянии — порядок регистрации. Опечатка в алиасе предлагает каноническую команду или `--flag`. Неизвестный короткий флаг (`-z`) и значение, которое не разобралось, подсказки не получают. Скрытые и устаревшие имена не кандидаты. Те же имена лежат в `UnknownCommandError.suggestions` и `ParsingFlagError.suggestions`. `suggest` и `levenshtein` публичны. Суффикс входит в `$err`: сообщение, которое раньше кончалось списком available, теперь может продолжиться подсказкой.
 
 ### Порядок хуков
 
@@ -621,6 +626,7 @@ nimbra/
 │   ├── commands/           # Ядро команд
 │   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
 │   │   ├── complete.nim    # Статические скрипты shell completion (подключается из command.nim)
+│   │   ├── suggest.nim     # Подсказки «did you mean» (Левенштейн, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: хранение, поиск и вызов флагов
 │   │   └── arg_limits.nim  # Тип ArgLimit и конструкторы (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # Иерархия ошибок CLI (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
@@ -644,7 +650,8 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version как bool-флаги: =, кластеры, false, последнее упоминание
 │   ├── test_changed.nim    # Явное присутствие флага: changed / changedNames
 │   ├── test_async.nim      # Async-обработчики, executeAsync / tryExecuteAsync
-│   └── test_completion.nim # Статические скрипты completion для bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Статические скрипты completion для bash, zsh, fish, pwsh, nushell
+│   └── test_suggest.nim    # «did you mean» для команд и длинных флагов
 ├── examples/               # Примеры приложений
 │   └── simple_calc/        # Пример простого калькулятора CLI
 ├── nimbra.nimble           # Манифест пакета Nimble
@@ -655,11 +662,12 @@ nimbra/
 
 | Файл | Ответственность |
 |------|-----------------|
-| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
+| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `suggest`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
 | `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `completionScript`. Подключает `complete.nim`. |
+| `commands/suggest.nim` | **«did you mean»**: `levenshtein`, `suggest` (расстояние ≤ 2 или префикс длиной от 2, не больше 3, сначала более близкие), `suggestCanon` (алиас отображается в каноническое имя). |
 | `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования. |
 | `commands/arg_limits.nim` | **ArgLimit**: границы `min`/`max`, конструкторы (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), валидатор `holds`. |
-| `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `printError`, `gracefulHandle`, `toCliError` для работы с Result. |
+| `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw + suggestions), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `printError`, `gracefulHandle`, `toCliError` для работы с Result. |
 | `stdconv.nim` | **Встроенные парсеры**: концепт `CliValue` (`fromString(typedesc[T], string)`), `argHint` для help, перегрузки `fromString` для `int`, `uint`, `float`, `char`, `string`, `bool`, перечисления, `IpAddress`. |
 | `pathutils.nim` | **Типы путей для флагов**: distinct `FreePath` (родитель существует, сам путь — нет), `DirPath`, `FilePath`, `SymPath`; `fromString` разрешает относительный путь от текущего каталога и проверяет его один раз, при вводе; `toPath`, `$`. |
 | `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` строит команду из процедуры (`newCommand` + `addFlag` + `setRun`). Прагмы: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` пробрасывает `Err` и отбрасывает `T`. Код выхода — обычный `int`. Async задаётся вручную. |

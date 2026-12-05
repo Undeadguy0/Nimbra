@@ -1,4 +1,5 @@
 import std/options
+import commands/suggest
 
 ## Иерархия ошибок CLI.
 ##
@@ -25,6 +26,9 @@ type
       ## Так бывает у неизвестного короткого флага: длинного имени нет.
       ## `flag` is a one-letter short name from argv (`-z`), not a long one.
       ## That happens for an unknown short flag: there is no long name.
+    suggestions*: seq[string]
+      ## Подсказки для `unknown flag`. Пусто у короткого флага и у ошибки значения.
+      ## Hints for `unknown flag`. Empty for a short flag and for a bad value.
 
   MissingFlagError* = object of CliError
     ## Обязательного флага в argv не было. Поля `raw` нет:
@@ -51,6 +55,9 @@ type
     available*: seq[string]
       ## Имена подкоманд в порядке регистрации, без алиасов.
       ## Subcommand names in registration order, without aliases.
+    suggestions*: seq[string]
+      ## Канонические имена, которые могли иметься в виду. Не больше трёх.
+      ## Canonical names that might have been meant. At most three.
 
   ArgCountError* = object of CliError
     ## Число позиционных не попало в `ArgLimit` выбранной команды.
@@ -66,14 +73,18 @@ proc newCliError*(msg: string, code = 0): ref CliError =
   result.code = code
 
 proc newParsingFlagError*(
-    msg: string, raw = "", flag = "", isShort = false
+    msg: string, raw = "", flag = "", isShort = false,
+    suggestions: seq[string] = @[]
 ): ref ParsingFlagError =
   ## `flag` обычно дописывает `onValue`: `fromString` имя флага не знает.
+  ## `suggestions` заполняет неизвестный длинный флаг.
   ## `onValue` usually fills `flag`: `fromString` does not know the flag name.
+  ## `suggestions` is filled for an unknown long flag.
   result = newException(ParsingFlagError, msg)
   result.raw = raw
   result.flag = flag
   result.isShort = isShort
+  result.suggestions = suggestions
 
 proc newMissingFlagError*(msg: string, flag: string): ref MissingFlagError =
   result = newException(MissingFlagError, msg)
@@ -83,23 +94,39 @@ proc newCliSettingError*(msg: string, flag = ""): ref CliSettingError =
   result = newException(CliSettingError, msg)
   result.flag = flag
 
-proc newUnknownCommandError*(
-    name, command: string, available: seq[string]
-): ref UnknownCommandError =
-  var msg = "unknown command '" & name & "'"
+proc joinComma(items: seq[string]): string =
+  for i, item in items:
+    if i > 0:
+      result.add ", "
+    result.add item
+
+proc unknownCommandMessage*(
+    name, command: string, available, suggestions: seq[string]
+): string =
+  result = "unknown command '" & name & "'"
   if command.len > 0:
-    msg.add " for '" & command & "'"
+    result.add " for '" & command & "'"
   if available.len > 0:
-    var names = ""
-    for i, n in available:
-      if i > 0:
-        names.add ", "
-      names.add n
-    msg.add "; available: " & names
-  result = newException(UnknownCommandError, msg)
+    result.add "; available: " & joinComma(available)
+  if suggestions.len > 0:
+    result.add "; did you mean: " & joinComma(suggestions) & "?"
+
+proc newUnknownCommandError*(
+    name, command: string, available: seq[string], candidates: seq[string] = @[]
+): ref UnknownCommandError =
+  ## `candidates` — пул для подсказок (имена, без алиасов в `available`).
+  ## Пустой пул ищет среди `available`.
+  ## `candidates` is the hint pool (names; `available` stays free of aliases).
+  ## An empty pool searches `available`.
+  let pool = if candidates.len > 0: candidates else: available
+  let suggestions = suggest(name, pool)
+  result = newException(
+    UnknownCommandError, unknownCommandMessage(name, command, available, suggestions)
+  )
   result.word = name
   result.command = command
   result.available = available
+  result.suggestions = suggestions
 
 proc newArgCountError*(
     msg: string, got: uint, min: uint, max: Option[uint]
@@ -133,6 +160,8 @@ proc `$`*(err: ref CliError): string =
     let e = (ref ParsingFlagError)(err)
     let dashes = if e.isShort: "-" else: "--"
     result = "Error parsing flag " & dashes & e.flag & " from '" & e.raw & "': " & e.msg
+    if e.msg == "unknown flag" and e.suggestions.len > 0:
+      result.add "; did you mean: " & joinComma(e.suggestions) & "?"
   elif err of MissingFlagError:
     let e = (ref MissingFlagError)(err)
     result = "Missing required flag --" & e.flag & ": " & e.msg
