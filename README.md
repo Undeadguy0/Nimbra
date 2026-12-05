@@ -237,8 +237,10 @@ Steps 4-5 also run when `setRun` raises. Every post-hook runs even if an earlier
 
 - `executeAsync` / `tryExecuteAsync` parse, print help and version, check the command and the arguments, run the synchronous hooks, and await the async handler. A synchronous handler works here too.
 - `execute` / `executeCode` never call `waitFor`. An async handler raises `CliSettingError` with the message `async run handler requires executeAsync`.
-- Hooks stay synchronous. Help and version do not need the async dispatcher.
-- `tryExecuteAsync` catches only `CliError`, same as `tryExecuteCode`.
+- Hooks may be synchronous or async. Async hooks are `setPreRunAsync`, `setPostRunAsync`, `setPersistentPreRunAsync`, and `setPersistentPostRunAsync` (`proc(args: seq[string]): Future[void]`). `executeAsync` awaits an async hook and calls the sync hook when the async one is not set. The order and the error priority match the sync hooks: a pre error skips run and post; every post hook runs; the run error wins over a post error.
+- `execute` / `executeCode` raise `CliSettingError` (`async hook requires executeAsync`) when the path would run an async hook. That includes a local async hook on the selected command and a persistent async hook on an ancestor. `setRun` does not clear hooks.
+- Help and version do not need the async dispatcher.
+- `tryExecuteAsync` catches only `CliError`, same as `tryExecuteCode`, including a `CliError` raised from a hook.
 
 ```nim
 import nimbra
@@ -560,8 +562,10 @@ Global Flags:
 
 - `executeAsync` / `tryExecuteAsync` разбирают argv, печатают help и version, проверяют команду и аргументы, выполняют синхронные хуки и ждут async-обработчик. Синхронный обработчик здесь тоже работает.
 - `execute` / `executeCode` не вызывают `waitFor`. Async-обработчик даёт `CliSettingError` с текстом `async run handler requires executeAsync`.
-- Хуки остаются синхронными. Help и version не требуют async-диспетчера.
-- `tryExecuteAsync` ловит только `CliError`, как `tryExecuteCode`.
+- Хуки бывают синхронными и асинхронными. Async-хуки: `setPreRunAsync`, `setPostRunAsync`, `setPersistentPreRunAsync`, `setPersistentPostRunAsync` (`proc(args: seq[string]): Future[void]`). `executeAsync` ждёт async-хук и вызывает sync-хук, если async-варианта нет. Порядок и приоритет ошибок те же, что у sync-хуков: ошибка pre обрывает run и post; все post-хуки выполняются; ошибка run важнее ошибки post.
+- `execute` / `executeCode` кидают `CliSettingError` (`async hook requires executeAsync`), если на пути есть async-хук, который должен выполниться: локальный у выбранной команды или persistent у предка. `setRun` хуки не сбрасывает.
+- Help и version не требуют async-диспетчера.
+- `tryExecuteAsync` ловит только `CliError`, как `tryExecuteCode`, в том числе `CliError` из хука.
 
 ```nim
 import nimbra

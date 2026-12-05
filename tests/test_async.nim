@@ -116,3 +116,150 @@ suite "async run":
     check cmd.executeCode(@[]) == 4
     check waitFor(cmd.executeAsync(@[])) == 4
     check n == 10
+
+suite "async hooks":
+  test "async hooks run in the sync order":
+    var log: seq[string]
+    let
+      root = newCommand("app")
+      mid = newCommand("mid")
+      leaf = newCommand("leaf")
+    root.add mid
+    mid.add leaf
+    root.setPersistentPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "pre-root"
+    mid.setPersistentPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "pre-mid"
+    leaf.setPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "pre"
+    leaf.setRun proc(args: seq[string]): Future[void] {.async.} =
+      log.add "run"
+    leaf.setPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post"
+    mid.setPersistentPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post-mid"
+    root.setPersistentPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post-root"
+    check waitFor(root.executeAsync(@["mid", "leaf"])) == 0
+    check log == @[
+      "pre-root", "pre-mid", "pre", "run", "post", "post-mid", "post-root",
+    ]
+
+  test "mixed sync and async hooks keep that order":
+    var log: seq[string]
+    let
+      root = newCommand("app")
+      leaf = newCommand("leaf")
+    root.add leaf
+    root.setPersistentPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "pre-root"
+    leaf.setPreRun proc(args: seq[string]) =
+      log.add "pre"
+    leaf.setRun proc(args: seq[string]) =
+      log.add "run"
+    leaf.setPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post"
+    root.setPersistentPostRun proc(args: seq[string]) =
+      log.add "post-root"
+    check waitFor(root.executeAsync(@["leaf"])) == 0
+    check log == @["pre-root", "pre", "run", "post", "post-root"]
+
+  test "an async pre error skips run and post":
+    var log: seq[string]
+    let cmd = newCommand("app")
+    cmd.setPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "pre"
+      raise newCliError("from pre")
+    cmd.setRun proc(args: seq[string]) =
+      log.add "run"
+    cmd.setPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post"
+    expect CliError:
+      discard waitFor cmd.executeAsync(@[])
+    check log == @["pre"]
+
+  test "an async run error still runs every post hook":
+    var log: seq[string]
+    let
+      root = newCommand("app")
+      leaf = newCommand("leaf")
+    root.add leaf
+    leaf.setRun proc(args: seq[string]): Future[void] {.async.} =
+      log.add "run"
+      raise newException(ValueError, "from run")
+    leaf.setPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post"
+      raise newException(ValueError, "from post")
+    root.setPersistentPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post-root"
+    expect ValueError:
+      discard waitFor root.executeAsync(@["leaf"])
+    try:
+      discard waitFor root.executeAsync(@["leaf"])
+    except ValueError as e:
+      check e.msg.startsWith("from run")
+    check log == @["run", "post", "post-root", "run", "post", "post-root"]
+
+  test "async post errors keep going and report the first":
+    var log: seq[string]
+    let
+      root = newCommand("app")
+      leaf = newCommand("leaf")
+    root.add leaf
+    leaf.setRun proc(args: seq[string]) =
+      log.add "run"
+    leaf.setPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post"
+      raise newCliError("from post")
+    root.setPersistentPostRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      log.add "post-root"
+      raise newCliError("from root")
+    expect CliError:
+      discard waitFor root.executeAsync(@["leaf"])
+    try:
+      discard waitFor root.executeAsync(@["leaf"])
+    except CliError as e:
+      check e.msg.startsWith("from post")
+    check log == @["run", "post", "post-root", "run", "post", "post-root"]
+
+  test "sync execute rejects an async hook in the path":
+    let
+      root = newCommand("app")
+      leaf = newCommand("leaf")
+    root.add leaf
+    leaf.setRun proc(args: seq[string]) = discard
+    leaf.setPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      discard
+    expect CliSettingError:
+      leaf.execute(@[])
+    expect CliSettingError:
+      discard leaf.executeCode(@[])
+    try:
+      discard leaf.executeCode(@[])
+    except CliSettingError as e:
+      check e.msg == "async hook requires executeAsync"
+    root.setPersistentPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      discard
+    let child = newCommand("child")
+    child.setRun proc(args: seq[string]) = discard
+    root.add child
+    expect CliSettingError:
+      discard root.executeCode(@["child"])
+    check waitFor(root.executeAsync(@["child"])) == 0
+
+  test "tryExecuteAsync returns a hook CliError":
+    let cmd = newCommand("app")
+    cmd.setRun proc(args: seq[string]) = discard
+    cmd.setPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      raise newCliError("from hook")
+    let caught = waitFor cmd.tryExecuteAsync(@[])
+    check caught.isErr
+    check caught.error.msg.startsWith("from hook")
+
+  test "setRun does not clear hooks":
+    let cmd = newCommand("app")
+    cmd.setPreRunAsync proc(args: seq[string]): Future[void] {.async.} =
+      discard
+    cmd.setRun proc(args: seq[string]) = discard
+    expect CliSettingError:
+      discard cmd.executeCode(@[])

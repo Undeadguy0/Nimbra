@@ -55,6 +55,9 @@ type
     ## Async run without a code. Only `executeAsync` runs it.
   AsyncCodeHandler* = proc(args: seq[string]): Future[int] {.closure.}
     ## Асинхронный run с кодом выхода. / Async run that returns an exit code.
+  AsyncHook* = proc(args: seq[string]): Future[void] {.closure.}
+    ## Асинхронный хук без кода. Запускает только `executeAsync`.
+    ## Async hook without a code. Only `executeAsync` runs it.
   Command* = ref object
     ## Узел дерева. Дети — seq, порядок нужен для help и поиска.
     ## A tree node. Children are a seq; order is needed for help and lookup.
@@ -105,6 +108,10 @@ type
     postRunImpl: Option[Handler]
     persPreRunImpl: Option[Handler]
     persPostRunImpl: Option[Handler]
+    preRunAsyncImpl: Option[AsyncHook]
+    postRunAsyncImpl: Option[AsyncHook]
+    persPreRunAsyncImpl: Option[AsyncHook]
+    persPostRunAsyncImpl: Option[AsyncHook]
     subcommands: seq[Command]
     flags: FlagSet
 
@@ -229,6 +236,26 @@ declareHook(setPreRun, preRunImpl)
 declareHook(setPostRun, postRunImpl)
 declareHook(setPersistentPreRun, persPreRunImpl)
 declareHook(setPersistentPostRun, persPostRunImpl)
+
+proc setPreRunAsync*(c: Command, body: AsyncHook) =
+  ## Локальный async pre-хук выбранной команды. `execute` его не ждёт.
+  ## Local async pre-hook of the selected command. `execute` does not wait for it.
+  c.preRunAsyncImpl = some(body)
+
+proc setPostRunAsync*(c: Command, body: AsyncHook) =
+  ## Локальный async post-хук. Выполняется и после ошибки run.
+  ## Local async post-hook. It also runs after a run error.
+  c.postRunAsyncImpl = some(body)
+
+proc setPersistentPreRunAsync*(c: Command, body: AsyncHook) =
+  ## Async persistent pre-хук предка, от корня к родителю. На выбранной команде не вызывается.
+  ## Async persistent pre-hook of an ancestor, root toward parent. Not called on the selected command.
+  c.persPreRunAsyncImpl = some(body)
+
+proc setPersistentPostRunAsync*(c: Command, body: AsyncHook) =
+  ## Async persistent post-хук предка, от родителя к корню.
+  ## Async persistent post-hook of an ancestor, parent toward the root.
+  c.persPostRunAsyncImpl = some(body)
 
 proc namesOf(c: Command): seq[string] =
   result = @[c.name]
@@ -1246,16 +1273,47 @@ proc runHooks(parsed: Parsed): int =
   postHooks(path, args, failure)
   finishHooks(failure)
 
+proc callHookAsync(syncH: Option[Handler], asyncH: Option[AsyncHook], args: seq[string]) {.async.} =
+  ## Async-хук, если он задан, иначе sync. Оба сразу — побеждает async.
+  ## The async hook when set, otherwise the sync one. If both are set, async wins.
+  if asyncH.isSome:
+    await asyncH.get()(args)
+  else:
+    callHook(syncH, args)
+
+proc preHooksAsync(path: seq[Command], args: seq[string]) {.async.} =
+  for anc in path[0 ..< ^1]:
+    await callHookAsync(anc.persPreRunImpl, anc.persPreRunAsyncImpl, args)
+  let cmd = path[^1]
+  await callHookAsync(cmd.preRunImpl, cmd.preRunAsyncImpl, args)
+
+proc postHooksAsync(
+    path: seq[Command], args: seq[string], failure: ref Exception
+): Future[ref Exception] {.async.} =
+  ## Все post-хуки выполняются. Наружу — уже известная ошибка run, иначе первая ошибка post.
+  ## Every post hook runs. The run error is returned, or else the first post error.
+  result = failure
+  var posts: seq[tuple[syncH: Option[Handler], asyncH: Option[AsyncHook]]]
+  posts.add (path[^1].postRunImpl, path[^1].postRunAsyncImpl)
+  for i in countdown(path.len - 2, 0):
+    posts.add (path[i].persPostRunImpl, path[i].persPostRunAsyncImpl)
+  for hook in posts:
+    try:
+      await callHookAsync(hook.syncH, hook.asyncH, args)
+    except CatchableError as e:
+      if result.isNil:
+        result = e
+
 proc runHooksAsync(parsed: Parsed): Future[int] {.async.} =
-  ## Тот же порядок, что у `runHooks`. Async-run ожидается, sync-run
-  ## вызывается напрямую. Хуки остаются синхронными.
-  ## Same order as `runHooks`. An async run is awaited, a sync run is called
-  ## directly. Hooks stay synchronous.
+  ## Тот же порядок, что у `runHooks`. У каждого хука async-вариант,
+  ## если он задан, иначе sync. Ошибка pre обрывает run и post.
+  ## Same order as `runHooks`. Each hook uses its async variant when set,
+  ## otherwise the sync one. A pre error skips run and post.
   let
     path = parsed.path
     args = parsed.args
     cmd = path[^1]
-  preHooks(path, args)
+  await preHooksAsync(path, args)
   var failure: ref Exception = nil
   try:
     if cmd.runCodeAsyncImpl.isSome:
@@ -1266,8 +1324,18 @@ proc runHooksAsync(parsed: Parsed): Future[int] {.async.} =
       result = runSync(cmd, args)
   except CatchableError as e:
     failure = e
-  postHooks(path, args, failure)
+  failure = await postHooksAsync(path, args, failure)
   finishHooks(failure)
+
+proc hasAsyncHooks(path: seq[Command]): bool =
+  ## Хуки, которые реально вызовутся: persistent у предков и локальные у выбранной.
+  ## Hooks that will actually run: persistent ones on ancestors, local ones on the selection.
+  for i, c in path:
+    if i == path.len - 1:
+      if c.preRunAsyncImpl.isSome or c.postRunAsyncImpl.isSome:
+        return true
+    elif c.persPreRunAsyncImpl.isSome or c.persPostRunAsyncImpl.isSome:
+      return true
 
 proc hasAsyncRun(cmd: Command): bool =
   cmd.runAsyncImpl.isSome or cmd.runCodeAsyncImpl.isSome
@@ -1309,6 +1377,8 @@ proc executeCode*(root: Command, tokens: seq[string] = commandLineParams()): int
   if step.done:
     return step.code
   rejectAsyncRun(step.parsed.path[^1])
+  if hasAsyncHooks(step.parsed.path):
+    raiseCli("async hook requires executeAsync")
   runHooks(step.parsed)
 
 proc executeAsync*(root: Command, tokens: seq[string] = commandLineParams()): Future[int] {.async.} =
