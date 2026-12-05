@@ -296,6 +296,7 @@ else:
 nimbra/
 ├── src/                    # Source code
 │   ├── nimbra.nim          # Facade module: re-exports all public API
+│   ├── nimbra/commands/    # Import path nimbra/commands/* re-exports command, complete, flag
 │   ├── commands/           # Core command engine
 │   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
 │   │   ├── complete.nim    # Contextual completion scripts (own module)
@@ -324,7 +325,14 @@ nimbra/
 │   ├── test_changed.nim    # Explicit flag presence: changed / changedNames
 │   ├── test_async.nim      # Async run handlers, executeAsync / tryExecuteAsync
 │   ├── test_completion.nim # Contextual completion for bash, zsh, fish, pwsh, nushell
-│   └── test_suggest.nim    # "did you mean" for commands and long flags
+│   ├── test_output.nim     # root.out / root.err, printError (+ silent_app.nim fixture)
+│   ├── test_deprecated.nim # Deprecated command and flag warnings
+│   ├── test_suggest.nim    # "did you mean" for commands and long flags
+│   ├── test_complete_module.nim # Direct import of nimbra/commands/complete
+│   ├── test_command_no_complete.nim # command import has no completionScript
+│   └── test_fuzz_parse.nim # Fixed-seed parser fuzz and parse invariants
+├── .github/workflows/      # CI: Ubuntu, macOS, Windows × Nim 2.2.10 and 2.4.x
+│   └── ci.yml
 ├── examples/               # Example applications
 │   └── simple_calc/        # Simple calculator CLI example
 ├── nimbra.nimble           # Nimble package manifest
@@ -344,7 +352,7 @@ nimbra/
 | `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw + suggestions), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `printError`, `gracefulHandle`, `toCliError` for Result interop. |
 | `stdconv.nim` | **Built-in parsers**: `CliValue` concept (`fromString(typedesc[T], string)`), `argHint` for help, `fromString` overloads for `int`, `uint`, `float`, `char`, `string`, `bool`, enums, `IpAddress`. |
 | `pathutils.nim` | **Path flag types**: distinct `FreePath` (parent dir exists, path does not), `DirPath`, `FilePath`, `SymPath`; `fromString` resolves a relative path against the current directory and checks it once, at input time; `toPath`, `$`. |
-| `definecmd.nim` | **Cligen-like macro**: `defineCommand` builds a command from a procedure (`newCommand` + `addFlag` + `setRun`). Pragmas: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` raises `Err` and discards `T`. A plain `int` is the exit code. Async handlers are manual. |
+| `definecmd.nim` | **Cligen-like macro**: `defineCommand` builds a command from a procedure (`newCommand` + `addFlag` + `setRun`). Pragmas: `short`, `sep`, `help`, `aliases`, `persistent`, `hidden`, `deprecated`, `epilog`, `argsHint`. `Result[T, E]` raises `Err` and discards `T`. A plain `int` is the exit code. Async handlers are manual. |
 
 > *Note for contributors: When updating this README, please keep both English and Russian versions in sync.*
 
@@ -628,6 +636,7 @@ else:
 nimbra/
 ├── src/                    # Исходный код
 │   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API
+│   ├── nimbra/commands/    # Путь импорта nimbra/commands/* реэкспортирует command, complete, flag
 │   ├── commands/           # Ядро команд
 │   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
 │   │   ├── complete.nim    # Контекстные скрипты completion (отдельный модуль)
@@ -656,7 +665,14 @@ nimbra/
 │   ├── test_changed.nim    # Явное присутствие флага: changed / changedNames
 │   ├── test_async.nim      # Async-обработчики, executeAsync / tryExecuteAsync
 │   ├── test_completion.nim # Контекстный completion для bash, zsh, fish, pwsh, nushell
-│   └── test_suggest.nim    # «did you mean» для команд и длинных флагов
+│   ├── test_output.nim     # root.out / root.err, printError (+ фикстура silent_app.nim)
+│   ├── test_deprecated.nim # Предупреждения устаревших команд и флагов
+│   ├── test_suggest.nim    # «did you mean» для команд и длинных флагов
+│   ├── test_complete_module.nim # Прямой импорт nimbra/commands/complete
+│   ├── test_command_no_complete.nim # импорт command не даёт completionScript
+│   └── test_fuzz_parse.nim # Fuzz парсера с фиксированным seed и инварианты разбора
+├── .github/workflows/      # CI: Ubuntu, macOS, Windows × Nim 2.2.10 и 2.4.x
+│   └── ci.yml
 ├── examples/               # Примеры приложений
 │   └── simple_calc/        # Пример простого калькулятора CLI
 ├── nimbra.nimble           # Манифест пакета Nimble
@@ -676,6 +692,6 @@ nimbra/
 | `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw + suggestions), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `printError`, `gracefulHandle`, `toCliError` для работы с Result. |
 | `stdconv.nim` | **Встроенные парсеры**: концепт `CliValue` (`fromString(typedesc[T], string)`), `argHint` для help, перегрузки `fromString` для `int`, `uint`, `float`, `char`, `string`, `bool`, перечисления, `IpAddress`. |
 | `pathutils.nim` | **Типы путей для флагов**: distinct `FreePath` (родитель существует, сам путь — нет), `DirPath`, `FilePath`, `SymPath`; `fromString` разрешает относительный путь от текущего каталога и проверяет его один раз, при вводе; `toPath`, `$`. |
-| `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` строит команду из процедуры (`newCommand` + `addFlag` + `setRun`). Прагмы: `short`, `sep`, `help`, `aliases`, `persistent`, `epilog`, `argsHint`. `Result[T, E]` пробрасывает `Err` и отбрасывает `T`. Код выхода — обычный `int`. Async задаётся вручную. |
+| `definecmd.nim` | **Макрос в стиле cligen**: `defineCommand` строит команду из процедуры (`newCommand` + `addFlag` + `setRun`). Прагмы: `short`, `sep`, `help`, `aliases`, `persistent`, `hidden`, `deprecated`, `epilog`, `argsHint`. `Result[T, E]` пробрасывает `Err` и отбрасывает `T`. Код выхода — обычный `int`. Async задаётся вручную. |
 
 > *Примечание для контрибьюторов: При обновлении этого файла, пожалуйста, синхронизируйте изменения в английской и русской версиях.*
