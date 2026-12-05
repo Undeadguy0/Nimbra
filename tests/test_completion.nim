@@ -49,6 +49,35 @@ proc stripAnsi(s: string): string =
       result.add s[i]
       inc i
 
+proc outputLines(output: string): seq[string] =
+  if output.strip.len == 0:
+    return
+  for line in output.strip.splitLines:
+    if line.len > 0:
+      result.add line
+
+proc bashReply(script, words: string, cword: int): seq[string] =
+  let probe = script & "\nCOMP_WORDS=(" & words & ")\nCOMP_CWORD=" & $cword &
+    "\n_app_completion\nprintf '%s\\n' \"${COMPREPLY[@]}\"\n"
+  let (output, code) = execCmdEx("bash --noprofile --norc -c " & quoteShell(probe))
+  check code == 0
+  outputLines(output)
+
+proc zshReply(script, words: string, current: int): seq[string] =
+  let probe =
+    "compdef() { : }\n" &
+    "compadd() { if [[ \"$1\" == '--' ]]; then shift; fi; if (( $# )); then printf '%s\\n' \"$@\"; fi }\n" &
+    script & "\nwords=(" & words & ")\nCURRENT=" & $current & "\n_app_completion\n"
+  let (output, code) = execCmdEx("zsh -f -c " & quoteShell(probe))
+  check code == 0
+  outputLines(output)
+
+proc fishReply(script, cmdline: string): seq[string] =
+  let probe = script & "\ncomplete -C " & quoteShell(cmdline) & "\n"
+  let (output, code) = execCmdEx("fish --no-config -c " & quoteShell(probe))
+  check code == 0
+  outputLines(output)
+
 proc syntaxOk(shell, file: string): bool =
   case shell
   of "bash": execCmd("bash -n " & quoteShell(file)) == 0
@@ -70,7 +99,8 @@ suite "completion":
       check word in script
     check "--port=" in script
     check "--config=" in script
-    check countToken(script, "--help") == 1
+    check countToken(script, "--help") == 2
+    check countToken(script, "--version") == 1
 
   test "every shell mentions the same commands":
     let root = sample()
@@ -126,42 +156,44 @@ suite "completion":
     if findExe("bash").len > 0:
       check execCmd("bash -n " & quoteShell(file)) == 0
 
-  test "flat completion offers a subcommand flag at the root":
-    check "--port" in sample().completionScript(shBash)
-    let first = sample().completionScript(shBash)
-    check first == sample().completionScript(shBash)
+  test "two calls return the same script":
+    let root = sample()
+    for shell in [shBash, shZsh, shFish, shPwsh, shNushell]:
+      check root.completionScript(shell) == root.completionScript(shell)
 
   test "zsh registers the completion function":
-    if findExe("zsh").len == 0:
-      skip()
     let file = getTempDir() / "nimbra-completion-register.zsh"
     let script = sample().completionScript(shZsh)
     check "#compdef app" in script
-    writeFile(file, script)
-    let probe =
-      "autoload -U compinit; compinit -u; " &
-      "source " & quoteShell(file) & "; " &
-      "print -r -- ${_comps[app]}"
-    let (output, code) = execCmdEx("zsh -f -c " & quoteShell(probe))
-    check code == 0
-    check output.strip == "_app_completion"
+    if findExe("zsh").len == 0:
+      skip()
+    else:
+      writeFile(file, script)
+      let probe =
+        "autoload -U compinit; compinit -u; " &
+        "source " & quoteShell(file) & "; " &
+        "print -r -- ${_comps[app]}"
+      let (output, code) = execCmdEx("zsh -f -c " & quoteShell(probe))
+      check code == 0
+      check output.strip == "_app_completion"
 
   test "nushell help shows typed flags":
-    if findExe("nu").len == 0:
-      skip()
     let file = getTempDir() / "nimbra-completion-app.nu"
     let script = sample().completionScript(shNushell)
     check "--config=" notin script
-    writeFile(file, script)
-    let (rootRaw, rootCode) = execCmdEx("nu -c " & quoteShell("source " & file & "; help app"))
-    let rootHelp = stripAnsi(rootRaw)
-    check rootCode == 0
-    check "--config <string>" in rootHelp
-    check "--verbose" in rootHelp
-    let (serveRaw, serveCode) = execCmdEx("nu -c " & quoteShell("source " & file & "; help \"app serve\""))
-    let serveHelp = stripAnsi(serveRaw)
-    check serveCode == 0
-    check "--port <int>" in serveHelp
+    if findExe("nu").len == 0:
+      skip()
+    else:
+      writeFile(file, script)
+      let (rootRaw, rootCode) = execCmdEx("nu -c " & quoteShell("source " & file & "; help app"))
+      let rootHelp = stripAnsi(rootRaw)
+      check rootCode == 0
+      check "--config <string>" in rootHelp
+      check "--verbose" in rootHelp
+      let (serveRaw, serveCode) = execCmdEx("nu -c " & quoteShell("source " & file & "; help \"app serve\""))
+      let serveHelp = stripAnsi(serveRaw)
+      check serveCode == 0
+      check "--port <int>" in serveHelp
 
   test "hidden command and flag are left out of every shell":
     var
@@ -192,3 +224,109 @@ suite "completion":
       let file = getTempDir() / ("nimbra-completion-" & name)
       writeFile(file, scriptOf.completionScript(shell))
       check syntaxOk(name, file)
+
+suite "contextual completion":
+  test "bash follows the command and a flag value":
+    if findExe("bash").len == 0:
+      skip()
+    else:
+      let script = sample().completionScript(shBash)
+      let serve = bashReply(script, "app serve --", 2)
+      check "--port" in serve
+      check "--port=" in serve
+      check "--config" in serve
+      check "--help" in serve
+      check "--verbose" notin serve
+      check "-p" notin serve
+      let open = bashReply(script, "app serve \"\"", 2)
+      check "-p" in open
+      check "--port" in open
+      check "--verbose" notin open
+      let rootWords = bashReply(script, "app --", 1)
+      check "--verbose" in rootWords
+      check "--config" in rootWords
+      check "--port" notin rootWords
+      let rootOpen = bashReply(script, "app \"\"", 1)
+      check "-v" in rootOpen
+      check "serve" in rootOpen
+      check "s" in rootOpen
+      check "--port" notin rootOpen
+      let stayed = bashReply(script, "app --config serve --", 3)
+      check "--verbose" in stayed
+      check "--port" notin stayed
+      let entered = bashReply(script, "app --config file serve \"\"", 4)
+      check "--port" in entered
+      check "--verbose" notin entered
+      let viaAlias = bashReply(script, "app s \"\"", 2)
+      check "--port" in viaAlias
+      check "--verbose" notin viaAlias
+      check bashReply(script, "app serve -- \"\"", 3).len == 0
+
+  test "zsh follows the command and a flag value":
+    if findExe("zsh").len == 0:
+      skip()
+    else:
+      let script = sample().completionScript(shZsh)
+      let serve = zshReply(script, "app serve --", 3)
+      check "--port" in serve
+      check "--port=" in serve
+      check "-p" in serve
+      check "--config" in serve
+      check "--help" in serve
+      check "--verbose" notin serve
+      let rootWords = zshReply(script, "app --", 2)
+      check "--verbose" in rootWords
+      check "--port" notin rootWords
+      let stayed = zshReply(script, "app --config serve --", 4)
+      check "--verbose" in stayed
+      check "--port" notin stayed
+      let viaAlias = zshReply(script, "app s \"\"", 3)
+      check "--port" in viaAlias
+      check "--verbose" notin viaAlias
+      check zshReply(script, "app serve -- \"\"", 4).len == 0
+
+  test "fish complete -C follows the command":
+    if findExe("fish").len == 0:
+      skip()
+    else:
+      let script = sample().completionScript(shFish)
+      check "__app_complete" in script
+      let serve = fishReply(script, "app serve --")
+      check "--port" in serve
+      check "--config" in serve
+      check "--help" in serve
+      check "--verbose" notin serve
+      check "-p" notin serve
+      let rootWords = fishReply(script, "app --")
+      check "--verbose" in rootWords
+      check "--port" notin rootWords
+      let open = fishReply(script, "app serve ")
+      check "-p" in open
+      check "--port" in open
+      check "--verbose" notin open
+      let stayed = fishReply(script, "app --config serve --")
+      check "--verbose" in stayed
+      check "--port" notin stayed
+      let viaAlias = fishReply(script, "app s ")
+      check "--port" in viaAlias
+      check "--verbose" notin viaAlias
+      check fishReply(script, "app serve -- ").len == 0
+
+  test "powershell script walks the command path":
+    let script = sample().completionScript(shPwsh)
+    check "CommandElements" in script
+    check "'/serve'" in script
+    check "'--port'" in script
+    check "'--verbose'" in script
+    if findExe("pwsh").len == 0:
+      skip()
+    else:
+      let file = getTempDir() / "nimbra-completion-context.ps1"
+      writeFile(file, script)
+      let probe = "& { . " & quotePs(file) &
+        "; $line = 'app serve --'; $r = TabExpansion2 -inputScript $line -cursorColumn $line.Length; " &
+        "$r.CompletionMatches | ForEach-Object { $_.CompletionText } }"
+      let (output, code) = execCmdEx("pwsh -NoProfile -Command " & quoteShell(probe))
+      check code == 0
+      check "--port" in output
+      check "--verbose" notin output

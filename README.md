@@ -256,11 +256,11 @@ discard waitFor app.executeAsync()
 
 ### Completion
 
-`completionScript(root, shell)` writes a static completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
+`completionScript(root, shell)` writes a completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
 
 The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden and deprecated commands and flags are omitted.
 
-Bash, zsh, fish, and PowerShell scripts are static and flat: they list the whole command tree and all flags. A command may therefore offer a flag that belongs to a sibling subcommand. Context-aware completion for those shells is planned for a later version. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
+Bash, zsh, fish, and PowerShell follow the words already typed. They offer the flags of that command, including persistent flags inherited from its parents, and the names and aliases of its own subcommands. A flag that belongs to another subcommand is not offered. A flag that takes a value consumes the next word, so `app --config serve` stays on `app`. After a completed `--`, no flags are offered. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
 
 ```nim
 import nimbra
@@ -296,7 +296,7 @@ nimbra/
 │   ├── nimbra.nim          # Facade module: re-exports all public API
 │   ├── commands/           # Core command engine
 │   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
-│   │   ├── complete.nim    # Static shell completion scripts (included by command.nim)
+│   │   ├── complete.nim    # Contextual completion scripts (included by command.nim)
 │   │   ├── suggest.nim     # "did you mean" hints (Levenshtein, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: storage, lookup, and invocation of flags
 │   │   └── arg_limits.nim  # ArgLimit type and constructors (noArgs, exact, atLeast, atMost, between)
@@ -321,7 +321,7 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version as bool flags: =, clusters, false, last mention
 │   ├── test_changed.nim    # Explicit flag presence: changed / changedNames
 │   ├── test_async.nim      # Async run handlers, executeAsync / tryExecuteAsync
-│   ├── test_completion.nim # Static completion scripts for bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Contextual completion for bash, zsh, fish, pwsh, nushell
 │   └── test_suggest.nim    # "did you mean" for commands and long flags
 ├── examples/               # Example applications
 │   └── simple_calc/        # Simple calculator CLI example
@@ -585,11 +585,11 @@ discard waitFor app.executeAsync()
 
 ### Дополнение в шелле
 
-`completionScript(root, shell)` пишет статический скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
+`completionScript(root, shell)` пишет скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
 
 Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые и устаревшие команды и флаги не попадают в скрипт.
 
-Скрипты bash, zsh, fish и PowerShell статические и плоские: они перечисляют всё дерево команд и все флаги. Команда может предложить флаг соседней подкоманды. Контекстное дополнение для этих shell запланировано на следующую версию. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
+Bash, zsh, fish и PowerShell смотрят на уже введённые слова. Они предлагают флаги этой команды, включая persistent-флаги предков, и имена с алиасами её собственных подкоманд. Флаг другой подкоманды не предлагается. Флаг со значением забирает следующее слово, поэтому `app --config serve` остаётся на `app`. После завершённого `--` флаги не предлагаются. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
 
 ```nim
 import nimbra
@@ -625,7 +625,7 @@ nimbra/
 │   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API
 │   ├── commands/           # Ядро команд
 │   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
-│   │   ├── complete.nim    # Статические скрипты shell completion (подключается из command.nim)
+│   │   ├── complete.nim    # Контекстные скрипты completion (подключается из command.nim)
 │   │   ├── suggest.nim     # Подсказки «did you mean» (Левенштейн, suggest, suggestCanon)
 │   │   ├── flag.nim        # FlagSet: хранение, поиск и вызов флагов
 │   │   └── arg_limits.nim  # Тип ArgLimit и конструкторы (noArgs, exact, atLeast, atMost, between)
@@ -650,7 +650,7 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version как bool-флаги: =, кластеры, false, последнее упоминание
 │   ├── test_changed.nim    # Явное присутствие флага: changed / changedNames
 │   ├── test_async.nim      # Async-обработчики, executeAsync / tryExecuteAsync
-│   ├── test_completion.nim # Статические скрипты completion для bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Контекстный completion для bash, zsh, fish, pwsh, nushell
 │   └── test_suggest.nim    # «did you mean» для команд и длинных флагов
 ├── examples/               # Примеры приложений
 │   └── simple_calc/        # Пример простого калькулятора CLI
