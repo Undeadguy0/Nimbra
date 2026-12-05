@@ -47,6 +47,10 @@ template persistent*() {.pragma.}
   ## Persistent-флаг у параметра `defineCommand`.
   ## Persistent flag on a `defineCommand` parameter.
 
+template hidden*() {.pragma.}
+  ## Скрыть команду или флаг из help и completion. Разбор не меняется.
+  ## Hide a command or a flag from help and completion. Parsing is unchanged.
+
 template epilog*(text: string) {.pragma.}
   ## Текст `epilog` у процедуры `defineCommand`.
   ## `epilog` text on a `defineCommand` procedure.
@@ -65,6 +69,7 @@ type ParamInfo = object
   positional: bool
   isBool: bool
   persistent: bool
+  hidden: bool
 
 proc isBoolType(t: NimNode): bool =
   t.eqIdent("bool")
@@ -98,9 +103,13 @@ proc nodeText(n: NimNode): string =
     b.strVal
 
 proc applyPragma(p: NimNode, info: var ParamInfo) =
-  if p.kind in {nnkIdent, nnkSym, nnkAccQuoted} and p.eqIdent("persistent"):
-    info.persistent = true
-    return
+  if p.kind in {nnkIdent, nnkSym, nnkAccQuoted}:
+    if p.eqIdent("persistent"):
+      info.persistent = true
+      return
+    if p.eqIdent("hidden"):
+      info.hidden = true
+      return
   let (key, val) =
     if p.kind == nnkExprColonExpr and p.len == 2:
       (p[0], p[1])
@@ -110,6 +119,8 @@ proc applyPragma(p: NimNode, info: var ParamInfo) =
       return
   if key.eqIdent("persistent"):
     error("persistent takes no value", p)
+  elif key.eqIdent("hidden"):
+    error("hidden takes no value", p)
   elif key.eqIdent("short"):
     info.shortNode = val
   elif key.eqIdent("sep"):
@@ -150,6 +161,7 @@ type RoutineMeta = object
   aliases: seq[string]
   epilog: string
   argsHint: string
+  hidden: bool
 
 proc pragmaPair(p: NimNode): tuple[key, val: NimNode] =
   if p.kind == nnkExprColonExpr and p.len == 2:
@@ -186,10 +198,15 @@ proc routineMeta(pragmas: NimNode, fnName: string): RoutineMeta =
   if pragmas.kind != nnkPragma:
     return
   for p in pragmas:
+    if p.kind in {nnkIdent, nnkSym, nnkAccQuoted} and p.eqIdent("hidden"):
+      result.hidden = true
+      continue
     let (key, val) = pragmaPair(p)
     if key == nil:
       continue
-    if key.eqIdent("help") and stringLiteral(val):
+    if key.eqIdent("hidden"):
+      error("hidden takes no value", p)
+    elif key.eqIdent("help") and stringLiteral(val):
       result.help = val.strVal
     elif key.eqIdent("epilog") and stringLiteral(val):
       result.epilog = val.strVal
@@ -287,8 +304,9 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
     nameLit = newLit(fnName)
     helpLit = newLit(meta.help)
     aliasNode = aliasPrefix(meta.aliases)
+    hiddenLit = newLit(meta.hidden)
   result.add quote do:
-    var `dest` = `newCommandId`(`nameLit`, `helpLit`, `aliasNode`)
+    var `dest` = `newCommandId`(`nameLit`, `helpLit`, `aliasNode`, `hiddenLit`)
   if meta.epilog.len > 0:
     let ep = newLit(meta.epilog)
     result.add quote do:
@@ -320,6 +338,7 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
       call.add named("help", newLit(p.help))
     if p.persistent:
       call.add named("persistent", newLit(true))
+    call.add named("hidden", newLit(p.hidden))
     result.add call
 
   var invocation = newCall(fn)

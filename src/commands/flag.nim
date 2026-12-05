@@ -34,6 +34,9 @@ type
     defaultText*: string
       ## Дефолт для help; пусто, если дефолта нет или его нельзя показать.
       ## Default for help; empty when there is none or it cannot be shown.
+    hidden*: bool
+      ## Не попадает в help и completion. Разбор по имени не меняется.
+      ## Left out of help and completion. Parsing by name is unchanged.
     onValue*: proc(raw: string; first: bool) {.closure.}
       ## `first` — первое упоминание флага в этом `parse`. Скаляр его
       ## игнорирует. Список на первом упоминании заменяет значение.

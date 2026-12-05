@@ -111,6 +111,7 @@ HELLO, Ann
 - `{.aliases: ["s", "srv"].}` or `{.aliases: "s".}` on the procedure. An empty string or a duplicate is a compile error. The aliases are passed to `newCommand` and work in `Commands:` and in lookup.
 - `{.persistent.}` on a flag parameter. A child added afterwards receives the flag.
 - `{.epilog: "...".}` and `{.argsHint: "<port>".}` on the procedure. The strings are stored as written.
+- `{.hidden.}` on the procedure or on a flag parameter. The command or flag is left out of help and completion. Parsing and lookup still accept the name.
 - An async procedure is a compile error. Set it with `setRun`.
 
 ```nim
@@ -176,6 +177,7 @@ echo parsed.changedNames()
 - Set `root.version = "1.2.3"` to enable `-V` / `--version` on the root: prints `<root name> 1.2.3`. The same split applies: a user `--version` leaves `-V` automatic, and a user `-V` leaves `--version` automatic. On a subcommand, or on a root with no version, an undeclared `--version` is an unknown flag.
 - A command with no `setRun` prints its help and exits 0: a leaf always, a parent with subcommands only when there are no positionals (`app`, `app mid`). Required flags of that command are not checked, and its hooks do not run. `--help=false` does not cancel this help, because the command still does not run. A parent with no `setRun` and an unknown positional still raises `UnknownCommandError`.
 - Fields on `Command`: `help` (first line goes into the parent's command list), `argsHint` (positionals in the Usage line, e.g. `<preset>`), `epilog` (verbatim text at the end: environment, exit codes).
+- `newCommand(..., hidden = true)` and `addFlag(..., hidden = true)` leave the command or flag out of help and completion. A hidden command still runs when named, and a hidden flag still parses. `helpText(root, @["secret"])` returns the hidden command's help. If every child is hidden, the `Commands:` section is omitted. If every flag is hidden and the automatic help names are taken, the `Flags:` section is omitted.
 - Flag lines show the short name, long name with aliases, a `<hint>` (`argHint`, e.g. `<int>`, `<Add|Min|Mul>` for enums, `<string,...>` for separated lists), the help text, `(required)` or `(default: X)`.
 - Flags the command owns are printed under `Flags:`. Flags copied from ancestors are printed under `Global Flags:`. A section with no rows is omitted. `-h` / `--help` and `-V` / `--version` stay in `Flags:`. Inherited flags are ordered from the root toward the nearest parent, and within one owner in registration order.
 - `helpText(root, @["set"])`, `helpText(parsed)` and `versionText(root)` return the text without printing.
@@ -249,7 +251,7 @@ discard waitFor app.executeAsync()
 
 `completionScript(root, shell)` writes a static completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
 
-The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden commands are not part of this version.
+The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden commands and flags are omitted.
 
 Bash, zsh, fish, and PowerShell scripts are static and flat: they list the whole command tree and all flags. A command may therefore offer a flag that belongs to a sibling subcommand. Context-aware completion for those shells is planned for a later version. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
 
@@ -441,6 +443,7 @@ HELLO, Ann
 - `{.aliases: ["s", "srv"].}` или `{.aliases: "s".}` на процедуре. Пустая строка или дубликат — ошибка компиляции. Псевдонимы попадают в `newCommand`, в список `Commands:` и в поиск.
 - `{.persistent.}` на параметре-флаге. Ребёнок, добавленный после `defineCommand`, получает этот флаг.
 - `{.epilog: "...".}` и `{.argsHint: "<port>".}` на процедуре. Строки сохраняются как написаны.
+- `{.hidden.}` на процедуре или на параметре-флаге. Команда или флаг не попадают в help и completion. Разбор и поиск по имени работают.
 - Async-процедура — compile error. Её задают через `setRun`.
 
 ```nim
@@ -506,6 +509,7 @@ echo parsed.changedNames()
 - `root.version = "1.2.3"` включает `-V` / `--version` у корня: печатает `<имя корня> 1.2.3`. Разделение то же: свой `--version` оставляет `-V` автоматическим, свой `-V` оставляет автоматическим `--version`. У подкоманды и у корня без версии необъявленный `--version` — неизвестный флаг.
 - Команда без `setRun` печатает help и выходит с 0: лист — всегда, родитель с подкомандами — только без позиционных (`app`, `app mid`). Required-флаги такой команды не проверяются, хуки не вызываются. `--help=false` этот help не отменяет: команда всё равно не запускается. Родитель без `setRun` и с неизвестным позиционным по-прежнему даёт `UnknownCommandError`.
 - Поля `Command`: `help` (первая строка идёт в список подкоманд родителя), `argsHint` (позиционные в строке Usage, например `<preset>`), `epilog` (текст в конце как есть: окружение, коды выхода).
+- `newCommand(..., hidden = true)` и `addFlag(..., hidden = true)` убирают команду или флаг из help и completion. Скрытая команда запускается по имени, скрытый флаг разбирается. `helpText(root, @["secret"])` возвращает help скрытой команды. Если все дети скрыты, секции `Commands:` нет. Если все флаги скрыты и имена автоматического help заняты, секции `Flags:` нет.
 - Строка флага: короткое имя, длинное с алиасами, `<hint>` (`argHint`: `<int>`, `<Add|Min|Mul>` у enum, `<string,...>` у списка с разделителем), текст help, `(required)` или `(default: X)`.
 - Свои флаги команды печатаются в секции `Flags:`. Флаги, скопированные от предков, — в секции `Global Flags:`. Пустая секция не печатается. `-h` / `--help` и `-V` / `--version` остаются в `Flags:`. Унаследованные флаги идут от корня к ближайшему предку, а внутри одного владельца — в порядке регистрации.
 - `helpText(root, @["set"])`, `helpText(parsed)` и `versionText(root)` возвращают текст, ничего не печатая.
@@ -566,7 +570,7 @@ discard waitFor app.executeAsync()
 
 `completionScript(root, shell)` пишет статический скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
 
-Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытых команд в этой версии нет.
+Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые команды и флаги не попадают в скрипт.
 
 Скрипты bash, zsh, fish и PowerShell статические и плоские: они перечисляют всё дерево команд и все флаги. Команда может предложить флаг соседней подкоманды. Контекстное дополнение для этих shell запланировано на следующую версию. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
 

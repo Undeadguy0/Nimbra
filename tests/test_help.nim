@@ -492,3 +492,68 @@ suite "unrunnable command in a process":
     check ran.code == 0
     check ran.stdout == "ran\n"
     check ran.stderr == ""
+
+suite "hidden commands and flags":
+  test "hidden command is omitted from help and still runs":
+    var ran = false
+    let root = newCommand("app")
+    let secret = newCommand("secret", help = "kept out", hidden = true)
+    secret.setRun proc(args: seq[string]) =
+      ran = true
+    let serve = newCommand("serve", help = "start")
+    root.add secret
+    root.add serve
+    let text = root.helpText()
+    check "secret" notin text
+    check "serve" in text
+    check "Commands:" in text
+    check root.tryExecute(@["secret"]).isOk
+    check ran
+    check root.tryExecute(@["secret"]).isOk
+
+  test "hidden flag is omitted from help and still parses":
+    var
+      secret = false
+      config = ""
+    let root = newCommand("app")
+    root.addFlag("config", config, persistent = true, help = "config file")
+    root.addFlag("secret", secret, persistent = true, hidden = true, help = "nope")
+    let child = newCommand("child")
+    root.add child
+    let text = root.helpText()
+    let childText = root.helpText(@["child"])
+    check "--secret" notin text
+    check "--secret" notin childText
+    check "--config" in childText
+    check "Global Flags:" in childText
+    let parsed = root.parse(@["--secret"])
+    check parsed.changed("secret")
+    check secret
+
+  test "all hidden children omit the Commands section":
+    let root = newCommand("app")
+    root.add newCommand("secret", hidden = true)
+    root.add newCommand("also", hidden = true)
+    check "Commands:" notin root.helpText()
+
+  test "all hidden flags and a taken help name omit Flags":
+    var
+      help = false
+      hh = 0
+      secret = false
+    let cmd = newCommand("app")
+    cmd.addFlag("help", help, hidden = true)
+    cmd.addFlag("hh", hh, short = some('h'), hidden = true)
+    cmd.addFlag("secret", secret, hidden = true)
+    check "Flags:" notin cmd.helpText()
+
+  test "helpText of a hidden command returns that command":
+    let root = newCommand("app")
+    let secret = newCommand("secret", help = "quiet help", hidden = true)
+    root.add secret
+    check root.helpText(@["secret"]).startsWith("quiet help\n")
+
+  test "hidden leaf without a run still wants help":
+    let secret = newCommand("secret", hidden = true)
+    check secret.parse(@[]).wantsHelp
+    check secret.tryExecute(@[]).isOk

@@ -163,6 +163,24 @@ suite "completion":
     check serveCode == 0
     check "--port <int>" in serveHelp
 
+  test "hidden command and flag are left out of every shell":
+    var
+      shown = false
+      secret = false
+    let root = newCommand("app")
+    root.addFlag("shown", shown)
+    root.addFlag("hiddenflag", secret, hidden = true)
+    let visible = newCommand("visible")
+    let concealed = newCommand("concealed", hidden = true)
+    root.add visible
+    root.add concealed
+    for shell in [shBash, shZsh, shFish, shNushell, shPwsh]:
+      let script = root.completionScript(shell)
+      check "visible" in script
+      check "--shown" in script
+      check "concealed" notin script
+      check "--hiddenflag" notin script
+
   test "installed shells accept the script":
     let scriptOf = sample()
     let shells = @[

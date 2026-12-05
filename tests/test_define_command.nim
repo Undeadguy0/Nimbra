@@ -184,6 +184,14 @@ proc documented(
 ) {.help: "start", epilog: "Exit codes: 0 ok, 1 error", argsHint: "<port>".} =
   discard
 
+proc concealedCmd() {.hidden, help: "quiet".} =
+  discard
+
+var concealedToken = ""
+
+proc concealedFlag(token {.hidden.}: string) =
+  concealedToken = token
+
 var
   persistVerbose = false
   persistTags: seq[string]
@@ -313,3 +321,16 @@ defineCommand(badAsync, badCmd)
     defineCommand(documented, docCmd)
     check docCmd.helpText() ==
       "start\n\nUsage:\n  documented [flags] <port>\n\nFlags:\n      --port <int>  (default: 1)\n  -h, --help        show this help\n\nExit codes: 0 ok, 1 error\n"
+
+  test "hidden pragma hides the command and the flag":
+    defineCommand(concealedCmd, quiet)
+    check quiet.hidden
+    let root = newCommand("app")
+    root.add quiet
+    check "concealedCmd" notin root.helpText()
+    check "Commands:" notin root.helpText()
+    check root.tryExecute(@["concealedCmd"]).isOk
+    defineCommand(concealedFlag, flagCmd)
+    check "--token" notin flagCmd.helpText()
+    check flagCmd.tryExecute(@["--token", "xyz"]).isOk
+    check concealedToken == "xyz"

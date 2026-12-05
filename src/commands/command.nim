@@ -73,6 +73,9 @@ type
     argsHint*: string
       ## Позиционные в строке Usage как есть: `<preset>`.
       ## Positionals in the Usage line, verbatim: `<preset>`.
+    hidden*: bool
+      ## Не попадает в help родителя и в completion. Вызов по имени работает.
+      ## Left out of the parent's help and of completion. Calling it by name works.
     aliases: seq[string]
     id: int
       ## Уникален в процессе. По нему отличают владельца persistent-флага.
@@ -108,13 +111,19 @@ type
 
 var nextCommandId = 0
 
-proc newCommand*(name: string, help = "", aliases: seq[string] = @[]): Command =
+proc newCommand*(
+    name: string, help = "", aliases: seq[string] = @[], hidden = false
+): Command =
   ## Корень тоже создаётся здесь. Пустое имя допустимо только у корня:
-  ## `add` пустое имя ребёнка отвергает.
+  ## `add` пустое имя ребёнка отвергает. `hidden` убирает команду из help
+  ## и completion, но не из разбора.
   ## The root is created here too. An empty name is allowed only on the root:
-  ## `add` rejects an empty child name.
+  ## `add` rejects an empty child name. `hidden` drops the command from help
+  ## and completion, not from parsing.
   inc nextCommandId
-  result = Command(name: name, help: help, aliases: aliases, id: nextCommandId)
+  result = Command(
+    name: name, help: help, aliases: aliases, id: nextCommandId, hidden: hidden
+  )
   var seen: seq[string] = @[]
   if name.len > 0:
     seen.add name
@@ -326,6 +335,7 @@ proc addFlag*[T: CliValue](
     short: Option[char] = none(char),
     help: string = "",
     persistent = false,
+    hidden = false,
 ) =
   ## Скаляр. Последнее упоминание заменяет значение.
   ## Без `required` и без явного дефолта отсутствие переменную не трогает.
@@ -390,6 +400,7 @@ proc addFlag*[T: CliValue](
       hint: (when T is bool: "" else: argHint(T)),
       required: must,
       defaultText: showDefault(fallback),
+      hidden: hidden,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -406,6 +417,7 @@ proc addFlag*[T: CliValue](
     help: string = "",
     persistent = false,
     sep: Option[char] = none(char),
+    hidden = false,
 ) =
   ## Первое упоминание в одном `parse` заменяет текущее значение и отбрасывает
   ## default. Следующие дописывают. Между вызовами накопления нет. Без `sep`
@@ -463,6 +475,7 @@ proc addFlag*[T: CliValue](
       takesValue: true,
       hint: listHint(argHint(T), splitter),
       required: must,
+      hidden: hidden,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -478,6 +491,7 @@ proc addFlag*[T: CliValue](
     short: Option[char] = none(char),
     help: string = "",
     persistent = false,
+    hidden = false,
 ) =
   ## `default` — внутренний `T`. В переменную пишется `some`, не вложенный option.
   ## Отсутствие без дефолта и без `required` ставит `none`, даже если там уже было значение.
@@ -520,6 +534,7 @@ proc addFlag*[T: CliValue](
       hint: argHint(T),
       required: must,
       defaultText: showDefault(fallback),
+      hidden: hidden,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -1014,6 +1029,8 @@ proc flagRows(path: seq[Command]): FlagRows =
     path.len
   var tagged: seq[tuple[rank, idx: int, row: tuple[left, right: string]]]
   for i, f in cmd.flags.all:
+    if f.hidden:
+      continue
     let row = rowOf(f)
     if f.ownerId == 0:
       result.local.add row
@@ -1064,10 +1081,13 @@ proc helpText*(path: seq[Command]): string =
   if cmd.subcommands.len > 0:
     var rows: seq[tuple[left, right: string]]
     for child in cmd.subcommands:
+      if child.hidden:
+        continue
       let label = (@[child.name] & child.aliases).join(", ")
       let firstLine = child.help.splitLines()[0]
       rows.add (label, firstLine)
-    blocks.add "Commands:\n" & table(rows)
+    if rows.len > 0:
+      blocks.add "Commands:\n" & table(rows)
   let rows = flagRows(path)
   if rows.local.len > 0:
     blocks.add "Flags:\n" & table(rows.local)
