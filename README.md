@@ -112,6 +112,7 @@ HELLO, Ann
 - `{.persistent.}` on a flag parameter. A child added afterwards receives the flag.
 - `{.epilog: "...".}` and `{.argsHint: "<port>".}` on the procedure. The strings are stored as written.
 - `{.hidden.}` on the procedure or on a flag parameter. The command or flag is left out of help and completion. Parsing and lookup still accept the name.
+- `{.deprecated: "use new".}` on the procedure or on a flag parameter. An empty message is a compile error. The command or flag is omitted from help and completion. Using it prints `Command "name" is deprecated: use new` or `Flag --name is deprecated: use new` to `root.err`, once per launch for a command and once per `parse` for a flag.
 - An async procedure is a compile error. Set it with `setRun`.
 
 ```nim
@@ -178,6 +179,7 @@ echo parsed.changedNames()
 - A command with no `setRun` prints its help and exits 0: a leaf always, a parent with subcommands only when there are no positionals (`app`, `app mid`). Required flags of that command are not checked, and its hooks do not run. `--help=false` does not cancel this help, because the command still does not run. A parent with no `setRun` and an unknown positional still raises `UnknownCommandError`.
 - Fields on `Command`: `help` (first line goes into the parent's command list), `argsHint` (positionals in the Usage line, e.g. `<preset>`), `epilog` (verbatim text at the end: environment, exit codes).
 - `newCommand(..., hidden = true)` and `addFlag(..., hidden = true)` leave the command or flag out of help and completion. A hidden command still runs when named, and a hidden flag still parses. `helpText(root, @["secret"])` returns the hidden command's help. If every child is hidden, the `Commands:` section is omitted. If every flag is hidden and the automatic help names are taken, the `Flags:` section is omitted.
+- `deprecated = "use new"` on `newCommand` or `addFlag` does the same hiding. A non-empty string is the warning text. The warning is written to `root.err` when the command is selected (`Command "old" is deprecated: use new`, once per launch) or when the flag is parsed (`Flag --legacy is deprecated: use --new`, once per `parse`). An unused command or flag does not warn. `changed` still reports a deprecated flag.
 - Flag lines show the short name, long name with aliases, a `<hint>` (`argHint`, e.g. `<int>`, `<Add|Min|Mul>` for enums, `<string,...>` for separated lists), the help text, `(required)` or `(default: X)`.
 - Flags the command owns are printed under `Flags:`. Flags copied from ancestors are printed under `Global Flags:`. A section with no rows is omitted. `-h` / `--help` and `-V` / `--version` stay in `Flags:`. Inherited flags are ordered from the root toward the nearest parent, and within one owner in registration order.
 - `helpText(root, @["set"])`, `helpText(parsed)` and `versionText(root)` return the text without printing.
@@ -253,7 +255,7 @@ discard waitFor app.executeAsync()
 
 `completionScript(root, shell)` writes a static completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
 
-The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden commands and flags are omitted.
+The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden and deprecated commands and flags are omitted.
 
 Bash, zsh, fish, and PowerShell scripts are static and flat: they list the whole command tree and all flags. A command may therefore offer a flag that belongs to a sibling subcommand. Context-aware completion for those shells is planned for a later version. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
 
@@ -446,6 +448,7 @@ HELLO, Ann
 - `{.persistent.}` на параметре-флаге. Ребёнок, добавленный после `defineCommand`, получает этот флаг.
 - `{.epilog: "...".}` и `{.argsHint: "<port>".}` на процедуре. Строки сохраняются как написаны.
 - `{.hidden.}` на процедуре или на параметре-флаге. Команда или флаг не попадают в help и completion. Разбор и поиск по имени работают.
+- `{.deprecated: "use new".}` на процедуре или на параметре-флаге. Пустое сообщение — ошибка компиляции. Команда или флаг не попадают в help и completion. При использовании в `root.err` пишется `Command "name" is deprecated: use new` или `Flag --name is deprecated: use new`: для команды один раз за запуск, для флага один раз за `parse`.
 - Async-процедура — compile error. Её задают через `setRun`.
 
 ```nim
@@ -512,6 +515,7 @@ echo parsed.changedNames()
 - Команда без `setRun` печатает help и выходит с 0: лист — всегда, родитель с подкомандами — только без позиционных (`app`, `app mid`). Required-флаги такой команды не проверяются, хуки не вызываются. `--help=false` этот help не отменяет: команда всё равно не запускается. Родитель без `setRun` и с неизвестным позиционным по-прежнему даёт `UnknownCommandError`.
 - Поля `Command`: `help` (первая строка идёт в список подкоманд родителя), `argsHint` (позиционные в строке Usage, например `<preset>`), `epilog` (текст в конце как есть: окружение, коды выхода).
 - `newCommand(..., hidden = true)` и `addFlag(..., hidden = true)` убирают команду или флаг из help и completion. Скрытая команда запускается по имени, скрытый флаг разбирается. `helpText(root, @["secret"])` возвращает help скрытой команды. Если все дети скрыты, секции `Commands:` нет. Если все флаги скрыты и имена автоматического help заняты, секции `Flags:` нет.
+- `deprecated = "use new"` у `newCommand` или `addFlag` так же скрывает сущность. Непустая строка — текст предупреждения. Оно пишется в `root.err`, когда команда выбрана (`Command "old" is deprecated: use new`, один раз за запуск) или когда флаг разобран (`Flag --legacy is deprecated: use --new`, один раз за `parse`). Неиспользованные команда и флаг молчат. `changed` для устаревшего флага работает как обычно.
 - Строка флага: короткое имя, длинное с алиасами, `<hint>` (`argHint`: `<int>`, `<Add|Min|Mul>` у enum, `<string,...>` у списка с разделителем), текст help, `(required)` или `(default: X)`.
 - Свои флаги команды печатаются в секции `Flags:`. Флаги, скопированные от предков, — в секции `Global Flags:`. Пустая секция не печатается. `-h` / `--help` и `-V` / `--version` остаются в `Flags:`. Унаследованные флаги идут от корня к ближайшему предку, а внутри одного владельца — в порядке регистрации.
 - `helpText(root, @["set"])`, `helpText(parsed)` и `versionText(root)` возвращают текст, ничего не печатая.
@@ -574,7 +578,7 @@ discard waitFor app.executeAsync()
 
 `completionScript(root, shell)` пишет статический скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
 
-Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые команды и флаги не попадают в скрипт.
+Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые и устаревшие команды и флаги не попадают в скрипт.
 
 Скрипты bash, zsh, fish и PowerShell статические и плоские: они перечисляют всё дерево команд и все флаги. Команда может предложить флаг соседней подкоманды. Контекстное дополнение для этих shell запланировано на следующую версию. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
 

@@ -37,6 +37,12 @@ type
     hidden*: bool
       ## Не попадает в help и completion. Разбор по имени не меняется.
       ## Left out of help and completion. Parsing by name is unchanged.
+    deprecated*: string
+      ## Непустая строка — флаг устарел. Предупреждение: `Flag --name is deprecated: <text>`.
+      ## Из help и completion убирается. Пустая строка — обычный флаг.
+      ## A non-empty string marks the flag deprecated. The warning is
+      ## `Flag --name is deprecated: <text>`. Omitted from help and completion.
+      ## An empty string is an ordinary flag.
     onValue*: proc(raw: string; first: bool) {.closure.}
       ## `first` — первое упоминание флага в этом `parse`. Скаляр его
       ## игнорирует. Список на первом упоминании заменяет значение.
@@ -128,6 +134,11 @@ proc invokeValue*(s: FlagSet, i: int, raw: string, first: bool) =
 proc invokeAbsent*(s: FlagSet, i: int) =
   let fn = s.flags[i].onAbsent
   fn()
+
+proc `[]`*(s: FlagSet, i: int): Flag =
+  ## Флаг по индексу регистрации.
+  ## Flag by registration index.
+  s.flags[i]
 
 proc all*(s: FlagSet): seq[Flag] =
   ## Флаги в порядке регистрации (для help).

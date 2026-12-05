@@ -51,6 +51,10 @@ template hidden*() {.pragma.}
   ## Скрыть команду или флаг из help и completion. Разбор не меняется.
   ## Hide a command or a flag from help and completion. Parsing is unchanged.
 
+template deprecated*(text: string) {.pragma.}
+  ## Пометить команду или флаг устаревшими. Пустая строка — ошибка компиляции.
+  ## Mark a command or a flag deprecated. An empty string is a compile error.
+
 template epilog*(text: string) {.pragma.}
   ## Текст `epilog` у процедуры `defineCommand`.
   ## `epilog` text on a `defineCommand` procedure.
@@ -70,6 +74,7 @@ type ParamInfo = object
   isBool: bool
   persistent: bool
   hidden: bool
+  deprecated: string
 
 proc isBoolType(t: NimNode): bool =
   t.eqIdent("bool")
@@ -110,6 +115,8 @@ proc applyPragma(p: NimNode, info: var ParamInfo) =
     if p.eqIdent("hidden"):
       info.hidden = true
       return
+    if p.eqIdent("deprecated"):
+      error("deprecated requires a non-empty message", p)
   let (key, val) =
     if p.kind == nnkExprColonExpr and p.len == 2:
       (p[0], p[1])
@@ -121,6 +128,10 @@ proc applyPragma(p: NimNode, info: var ParamInfo) =
     error("persistent takes no value", p)
   elif key.eqIdent("hidden"):
     error("hidden takes no value", p)
+  elif key.eqIdent("deprecated"):
+    if val.kind notin {nnkStrLit, nnkTripleStrLit, nnkRStrLit} or val.strVal.len == 0:
+      error("deprecated requires a non-empty message", p)
+    info.deprecated = val.strVal
   elif key.eqIdent("short"):
     info.shortNode = val
   elif key.eqIdent("sep"):
@@ -162,6 +173,7 @@ type RoutineMeta = object
   epilog: string
   argsHint: string
   hidden: bool
+  deprecated: string
 
 proc pragmaPair(p: NimNode): tuple[key, val: NimNode] =
   if p.kind == nnkExprColonExpr and p.len == 2:
@@ -201,11 +213,17 @@ proc routineMeta(pragmas: NimNode, fnName: string): RoutineMeta =
     if p.kind in {nnkIdent, nnkSym, nnkAccQuoted} and p.eqIdent("hidden"):
       result.hidden = true
       continue
+    if p.kind in {nnkIdent, nnkSym, nnkAccQuoted} and p.eqIdent("deprecated"):
+      error("deprecated requires a non-empty message", p)
     let (key, val) = pragmaPair(p)
     if key == nil:
       continue
     if key.eqIdent("hidden"):
       error("hidden takes no value", p)
+    elif key.eqIdent("deprecated"):
+      if not stringLiteral(val) or val.strVal.len == 0:
+        error("deprecated requires a non-empty message", p)
+      result.deprecated = val.strVal
     elif key.eqIdent("help") and stringLiteral(val):
       result.help = val.strVal
     elif key.eqIdent("epilog") and stringLiteral(val):
@@ -305,8 +323,11 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
     helpLit = newLit(meta.help)
     aliasNode = aliasPrefix(meta.aliases)
     hiddenLit = newLit(meta.hidden)
+    deprecatedLit = newLit(meta.deprecated)
   result.add quote do:
-    var `dest` = `newCommandId`(`nameLit`, `helpLit`, `aliasNode`, `hiddenLit`)
+    var `dest` = `newCommandId`(
+      `nameLit`, `helpLit`, `aliasNode`, `hiddenLit`, `deprecatedLit`
+    )
   if meta.epilog.len > 0:
     let ep = newLit(meta.epilog)
     result.add quote do:
@@ -339,6 +360,7 @@ macro defineCommand*(fn: typed, dest: untyped): untyped =
     if p.persistent:
       call.add named("persistent", newLit(true))
     call.add named("hidden", newLit(p.hidden))
+    call.add named("deprecated", newLit(p.deprecated))
     result.add call
 
   var invocation = newCall(fn)

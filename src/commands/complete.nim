@@ -55,14 +55,14 @@ proc gather(root: Command): seq[CompWord] =
     seen: seq[string]
   proc walk(c: Command) =
     if c != root:
-      if c.hidden:
+      if c.hidden or c.deprecated.len > 0:
         return
       addWord(words, seen, c.name, c.help)
       for a in c.aliases:
         addWord(words, seen, a, c.help)
     let flags = c.flags.all
     for f in flags:
-      if f.hidden:
+      if f.hidden or f.deprecated.len > 0:
         continue
       let token = "--" & f.name
       addWord(words, seen, token, f.help)
@@ -156,7 +156,7 @@ proc nushellScript(root: Command): string =
   proc emit(c: Command, names: seq[string]) =
     script.add "export extern " & quoteNu(names.join(" ")) & " [\n"
     for f in c.flags.all:
-      if f.hidden:
+      if f.hidden or f.deprecated.len > 0:
         continue
       script.add "  " & nuFlag(f) & "\n"
       for a in f.aliases:
@@ -174,7 +174,7 @@ proc nushellScript(root: Command): string =
         script.add "  " & versionLine & "\n"
     script.add "]\n"
   proc walk(c: Command, prefix: seq[string]) =
-    if c != root and c.hidden:
+    if c != root and (c.hidden or c.deprecated.len > 0):
       return
     let names = prefix & c.name
     emit(c, names)

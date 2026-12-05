@@ -192,6 +192,14 @@ var concealedToken = ""
 proc concealedFlag(token {.hidden.}: string) =
   concealedToken = token
 
+proc retiredProc() {.deprecated: "use fresh".} =
+  discard
+
+var legacySeen = false
+
+proc withLegacy(legacy {.deprecated: "use --new".}: bool) =
+  legacySeen = legacy
+
 var
   persistVerbose = false
   persistTags: seq[string]
@@ -334,3 +342,38 @@ defineCommand(badAsync, badCmd)
     check "--token" notin flagCmd.helpText()
     check flagCmd.tryExecute(@["--token", "xyz"]).isOk
     check concealedToken == "xyz"
+
+  test "deprecated pragma hides the command and the flag":
+    {.warning[Deprecated]: off.}
+    defineCommand(retiredProc, retiredCmd)
+    check retiredCmd.deprecated == "use fresh"
+    let root = newCommand("app")
+    root.add retiredCmd
+    check "retiredProc" notin root.helpText()
+    let path = getTempDir() / "nimbra-dep-define.txt"
+    let f = open(path, fmWrite)
+    root.err = f
+    check root.tryExecute(@["retiredProc"]).isOk
+    defineCommand(withLegacy, legCmd)
+    legCmd.err = f
+    check "--legacy" notin legCmd.helpText()
+    check legCmd.tryExecute(@["--legacy"]).isOk
+    check legacySeen
+    f.flushFile()
+    f.close()
+    let notes = readFile(path)
+    check "Command \"retiredProc\" is deprecated: use fresh" in notes
+    check "Flag --legacy is deprecated: use --new" in notes
+    removeFile(path)
+
+  test "an empty deprecated message does not compile":
+    check not compiles(
+      block:
+        proc bad() {.deprecated: "".} = discard
+        defineCommand(bad, badCmd)
+    )
+    check not compiles(
+      block:
+        proc bad(x {.deprecated: "".}: int) = discard
+        defineCommand(bad, badCmd)
+    )

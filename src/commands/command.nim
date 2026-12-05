@@ -87,6 +87,11 @@ type
     silenceErrors*: bool
       ## `executeOrQuit` не печатает текст ошибки. Код выхода сохраняется.
       ## `executeOrQuit` does not print the error text. The exit code is kept.
+    deprecated*: string
+      ## Непустая строка — команда устарела. Предупреждение в `root.err`:
+      ## `Command "name" is deprecated: <text>`. Из help и completion убирается.
+      ## A non-empty string marks the command deprecated. The warning on `root.err`
+      ## is `Command "name" is deprecated: <text>`. Omitted from help and completion.
     aliases: seq[string]
     id: int
       ## Уникален в процессе. По нему отличают владельца persistent-флага.
@@ -123,18 +128,24 @@ type
 var nextCommandId = 0
 
 proc newCommand*(
-    name: string, help = "", aliases: seq[string] = @[], hidden = false
+    name: string,
+    help = "",
+    aliases: seq[string] = @[],
+    hidden = false,
+    deprecated = "",
 ): Command =
   ## Корень тоже создаётся здесь. Пустое имя допустимо только у корня:
   ## `add` пустое имя ребёнка отвергает. `hidden` убирает команду из help
-  ## и completion, но не из разбора.
+  ## и completion, но не из разбора. `deprecated` — текст предупреждения;
+  ## пустая строка значит, что команда не устарела.
   ## The root is created here too. An empty name is allowed only on the root:
   ## `add` rejects an empty child name. `hidden` drops the command from help
-  ## and completion, not from parsing.
+  ## and completion, not from parsing. `deprecated` is the warning text;
+  ## an empty string means the command is not deprecated.
   inc nextCommandId
   result = Command(
     name: name, help: help, aliases: aliases, id: nextCommandId, hidden: hidden,
-    `out`: stdout, err: stderr,
+    deprecated: deprecated, `out`: stdout, err: stderr,
   )
   var seen: seq[string] = @[]
   if name.len > 0:
@@ -348,6 +359,7 @@ proc addFlag*[T: CliValue](
     help: string = "",
     persistent = false,
     hidden = false,
+    deprecated = "",
 ) =
   ## Скаляр. Последнее упоминание заменяет значение.
   ## Без `required` и без явного дефолта отсутствие переменную не трогает.
@@ -413,6 +425,7 @@ proc addFlag*[T: CliValue](
       required: must,
       defaultText: showDefault(fallback),
       hidden: hidden,
+      deprecated: deprecated,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -430,6 +443,7 @@ proc addFlag*[T: CliValue](
     persistent = false,
     sep: Option[char] = none(char),
     hidden = false,
+    deprecated = "",
 ) =
   ## Первое упоминание в одном `parse` заменяет текущее значение и отбрасывает
   ## default. Следующие дописывают. Между вызовами накопления нет. Без `sep`
@@ -488,6 +502,7 @@ proc addFlag*[T: CliValue](
       hint: listHint(argHint(T), splitter),
       required: must,
       hidden: hidden,
+      deprecated: deprecated,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -504,6 +519,7 @@ proc addFlag*[T: CliValue](
     help: string = "",
     persistent = false,
     hidden = false,
+    deprecated = "",
 ) =
   ## `default` — внутренний `T`. В переменную пишется `some`, не вложенный option.
   ## Отсутствие без дефолта и без `required` ставит `none`, даже если там уже было значение.
@@ -547,6 +563,7 @@ proc addFlag*[T: CliValue](
       required: must,
       defaultText: showDefault(fallback),
       hidden: hidden,
+      deprecated: deprecated,
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -663,14 +680,20 @@ proc autoBool(flagName, raw: string, hasEq: bool): bool =
     e.isShort = false
     raise e
 
-proc acceptValue(cmd: Command, idx: int, raw: string, seen: var seq[bool]) =
+proc acceptValue(
+    root, cmd: Command, idx: int, raw: string, seen, warned: var seq[bool]
+) =
   let first = not seen[idx]
   seen[idx] = true
+  let note = cmd.flags[idx].deprecated
+  if note.len > 0 and not warned[idx]:
+    warned[idx] = true
+    root.err.writeLine("Flag --" & cmd.flags[idx].name & " is deprecated: " & note)
   cmd.flags.invokeValue(idx, raw, first)
 
 proc parseLong(
     root, cmd: Command, tok: string, tokens: seq[string], i: var int,
-    seen: var seq[bool]
+    seen, warned: var seq[bool]
 ) =
   var (key, raw, hasEq) = splitLong(tok)
   if key.len == 0:
@@ -694,12 +717,12 @@ proc parseLong(
   else:
     if not hasEq:
       raw = "true"
-  acceptValue(cmd, idx, raw, seen)
+  acceptValue(root, cmd, idx, raw, seen, warned)
   inc i
 
 proc parseShort(
     root, cmd: Command, tok: string, tokens: seq[string], i: var int,
-    seen: var seq[bool]
+    seen, warned: var seq[bool]
 ) =
   ## `-abc` — кластер. Флаг со значением забирает остаток кластера
   ## (`-p80`, `-p=80`) или следующий токен. Bool принимает `-v=false`.
@@ -738,9 +761,9 @@ proc parseShort(
         raw = cluster[k + 1 .. ^1]
       else:
         raw = takeNext(tokens, i, canonical, tok)
-      acceptValue(cmd, idx, raw, seen)
+      acceptValue(root, cmd, idx, raw, seen, warned)
       break
-    acceptValue(cmd, idx, if hasEq: cluster[k + 2 .. ^1] else: "true", seen)
+    acceptValue(root, cmd, idx, if hasEq: cluster[k + 2 .. ^1] else: "true", seen, warned)
     if hasEq:
       break
     inc k
@@ -954,8 +977,10 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
   if askVersion:
     return Parsed(path: path, args: @[], version: true, seenFlags: @[])
 
-  var seen = newSeq[bool](current.flags.len)
-  var args: seq[string]
+  var
+    seen = newSeq[bool](current.flags.len)
+    warned = newSeq[bool](current.flags.len)
+    args: seq[string]
   i = 0
   while i < rest.len:
     let tok = rest[i]
@@ -964,9 +989,9 @@ proc parse*(root: Command, tokens: seq[string]): Parsed =
       break
     elif isFlagToken(current, tok):
       if isLongFlag(tok):
-        parseLong(root, current, tok, rest, i, seen)
+        parseLong(root, current, tok, rest, i, seen, warned)
       else:
-        parseShort(root, current, tok, rest, i, seen)
+        parseShort(root, current, tok, rest, i, seen, warned)
     else:
       args.add tok
       inc i
@@ -1041,7 +1066,7 @@ proc flagRows(path: seq[Command]): FlagRows =
     path.len
   var tagged: seq[tuple[rank, idx: int, row: tuple[left, right: string]]]
   for i, f in cmd.flags.all:
-    if f.hidden:
+    if f.hidden or f.deprecated.len > 0:
       continue
     let row = rowOf(f)
     if f.ownerId == 0:
@@ -1093,7 +1118,7 @@ proc helpText*(path: seq[Command]): string =
   if cmd.subcommands.len > 0:
     var rows: seq[tuple[left, right: string]]
     for child in cmd.subcommands:
-      if child.hidden:
+      if child.hidden or child.deprecated.len > 0:
         continue
       let label = (@[child.name] & child.aliases).join(", ")
       let firstLine = child.help.splitLines()[0]
@@ -1257,6 +1282,11 @@ proc prepare(root: Command, tokens: seq[string]): tuple[parsed: Parsed, done: bo
   ## Shared by sync and async: parse, help, version, checks.
   ## `done` means the answer is ready and run must not be called.
   result.parsed = parse(root, tokens)
+  let chosen = result.parsed.path[^1]
+  if chosen.deprecated.len > 0:
+    root.err.writeLine(
+      "Command \"" & chosen.name & "\" is deprecated: " & chosen.deprecated
+    )
   if result.parsed.version:
     root.out.write versionText(root)
     result.done = true
