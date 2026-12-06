@@ -220,7 +220,12 @@ suite "pwsh dynamic completion":
       check dollar[0].text == "'price$5'"
       check dollar[0].tip == "dollar sign"
 
-      let semi = runCompletion("meta", "app a;")
+      # `;` не должен попадать в -inputScript: PowerShell примет его за
+      # разделитель команд. Достаточно префикса `a`: кандидат `a;b` всё равно
+      # проходит фильтр и должен быть вставлен в кавычках.
+      # `;` must not appear in -inputScript: PowerShell treats it as a statement
+      # separator. The prefix `a` is enough: `a;b` still matches and must be quoted.
+      let semi = runCompletion("meta", "app a")
       check semi.len == 1
       check semi[0].text == "'a;b'"
       check semi[0].tip == "semicolon"
