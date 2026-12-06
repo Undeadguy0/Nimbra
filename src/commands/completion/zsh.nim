@@ -30,7 +30,7 @@ proc zshScript*(rootName: string): string =
   result.add "  local after_eq=0\n"
   result.add "  local prog=\"${words[1]}\"\n"
   result.add "  local -a args\n"
-  result.add "  args=(\"${words[2,CURRENT]}\")\n"
+  result.add "  args=(\"${(@)words[2,CURRENT]}\")\n"
   result.add "  lines=(\"${(@f)$(\"$prog\" __complete \"${args[@]}\")}\")\n"
   result.add "  n=${#lines}\n"
   result.add "  if (( n > 0 )); then\n"
