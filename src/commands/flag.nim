@@ -13,6 +13,9 @@
 import std/tables
 import std/options
 from ../exceptions import raiseCli
+import completion_types
+
+export completion_types
 
 type
   Flag* = object
@@ -49,6 +52,17 @@ type
       ## `first` is the first mention of the flag in this `parse`. A scalar
       ## ignores it. A list replaces its value on the first mention.
     onAbsent*: proc() {.closure.}
+    valueCompletions*: seq[Completion]
+      ## Явные значения флага. Пусто — fallback на `valueCompletionFunction`.
+      ## Explicit values of the flag. Empty means fall back to `valueCompletionFunction`.
+    valueCompletionFunction*: CompletionFunc
+      ## Динамическое дополнение значения. Задаётся сеттером `Command`.
+      ## Dynamic value completion. Set by a `Command` setter.
+    valueDirectives*: CompletionDirectives
+      ## Директивы статических значений. / Directives of the static values.
+    valueFileExts*: seq[string]
+      ## Расширения для `cdFilterFileExt`, уже без ведущей точки.
+      ## Extensions for `cdFilterFileExt`, already without the leading dot.
 
   FlagSet* = object
     flags: seq[Flag]
@@ -139,6 +153,51 @@ proc `[]`*(s: FlagSet, i: int): Flag =
   ## Флаг по индексу регистрации.
   ## Flag by registration index.
   s.flags[i]
+
+proc setValueCompletion*(
+    s: var FlagSet,
+    i: int,
+    values: seq[Completion],
+    directives: CompletionDirectives,
+    fileExts: seq[string],
+) =
+  ## Статические значения значения флага и их директивы. Функция очищается:
+  ## явная регистрация перекрывает динамическую.
+  ## Static value completions and their directives. The function is cleared:
+  ## explicit registration overrides a dynamic one.
+  s.flags[i].valueCompletions = values
+  s.flags[i].valueCompletionFunction = nil
+  s.flags[i].valueDirectives = directives
+  s.flags[i].valueFileExts = fileExts
+
+proc setValueCompletion*(s: var FlagSet, i: int, fn: CompletionFunc) =
+  ## Динамическое дополнение значения. Список очищается.
+  ## Dynamic value completion. The static list is cleared.
+  s.flags[i].valueCompletions = @[]
+  s.flags[i].valueCompletionFunction = fn
+  s.flags[i].valueDirectives = {}
+  s.flags[i].valueFileExts = @[]
+
+proc setValueCompletion*(
+    s: var FlagSet,
+    i: int,
+    fn: CompletionFunc,
+    directives: CompletionDirectives,
+) =
+  ## Динамическое дополнение с фиксированными директивами обёртки.
+  ## Dynamic completion with directives fixed by a wrapper.
+  s.flags[i].valueCompletions = @[]
+  s.flags[i].valueCompletionFunction = fn
+  s.flags[i].valueDirectives = directives
+  s.flags[i].valueFileExts = @[]
+
+proc clearValueCompletion*(s: var FlagSet, i: int) =
+  ## Полная очистка всех полей дополнения значения.
+  ## Clears every value completion field.
+  s.flags[i].valueCompletions = @[]
+  s.flags[i].valueCompletionFunction = nil
+  s.flags[i].valueDirectives = {}
+  s.flags[i].valueFileExts = @[]
 
 proc all*(s: FlagSet): seq[Flag] =
   ## Флаги в порядке регистрации (для help).

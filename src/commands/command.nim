@@ -42,8 +42,11 @@ import results
 import ../exceptions
 import ../stdconv
 import arg_limits
+import completion_types
 import flag
 import suggest
+
+export completion_types
 
 
 type
@@ -114,6 +117,16 @@ type
     persPostRunAsyncImpl: Option[AsyncHook]
     subcommands: seq[Command]
     flags: FlagSet
+    validArgs*: seq[Completion]
+      ## Статические позиционные значения команды. Пусто — смотреть функцию.
+      ## Static positional values of the command. Empty means look at the function.
+    validArgsFunction*: CompletionFunc
+      ## Динамическое дополнение позиционных. / Dynamic positional completion.
+    validArgsDirectives*: CompletionDirectives
+      ## Директивы `validArgs`. / Directives of `validArgs`.
+    validArgsFileExts*: seq[string]
+      ## Расширения для `cdFilterFileExt`, уже нормализованные.
+      ## Extensions for `cdFilterFileExt`, already normalized.
 
   Parsed* = object
     ## Результат разбора без хуков. `path[0]` — корень, последний — выбранная команда.
@@ -131,6 +144,22 @@ type
       ## Живёт только в этом результате: следующий `parse` начинает с нуля.
       ## Flags of the selected command that were present, by `FlagSet` index.
       ## Lives only on this result: the next `parse` starts clean.
+
+  CompletionInvoker* =
+    proc(root: Command, tokens: seq[string]): Option[int] {.closure.}
+      ## Мост в `complete.nim`. Возвращает код выхода, если `__complete`
+      ## обработан, иначе `none` — обычный запуск продолжается.
+      ## Bridge to `complete.nim`. Returns the exit code when `__complete`
+      ## was handled, otherwise `none` and normal execution continues.
+
+var completionInvoker*: CompletionInvoker = nil
+  ## Глобальный мост. `command.nim` не импортирует `complete.nim`.
+  ## Global bridge. `command.nim` does not import `complete.nim`.
+
+proc setCompletionInvoker*(fn: CompletionInvoker) =
+  ## Устанавливает обработчик `__complete`. `nil` снимает его.
+  ## Installs the `__complete` handler. `nil` removes it.
+  completionInvoker = fn
 
 var nextCommandId = 0
 
@@ -181,6 +210,225 @@ proc flagSet*(c: Command): FlagSet =
   ## Флаги команды, включая унаследованные persistent.
   ## The command's flags, including inherited persistent flags.
   c.flags
+
+proc normalizeCompletionValues(values: openArray[Completion]): seq[Completion] =
+  ## Пустые `value` отбрасываются, дубликаты схлопываются: первое вхождение.
+  ## Empty `value` entries are dropped and duplicates collapse: the first wins.
+  for v in values:
+    if v.value.len == 0:
+      continue
+    var seen = false
+    for existing in result:
+      if existing.value == v.value:
+        seen = true
+        break
+    if not seen:
+      result.add v
+
+proc checkCompletionSpec(
+    values: openArray[Completion],
+    directives: CompletionDirectives,
+    fileExts: openArray[string],
+): tuple[comps: seq[Completion], directives: CompletionDirectives, exts: seq[string]] =
+  ## Непустой вход не может стать пустым; `cdFilterFileExt` требует расширений.
+  ## Без `cdFilterFileExt` расширения игнорируются.
+  ## A non-empty input may not become empty; `cdFilterFileExt` requires extensions.
+  ## Without `cdFilterFileExt` the extensions are ignored.
+  if values.len > 0:
+    result.comps = normalizeCompletionValues(values)
+    if result.comps.len == 0:
+      raiseCli("completion values are empty")
+  result.directives = directives
+  if cdFilterFileExt in directives:
+    result.exts = normalizeFileExts(fileExts)
+    if result.exts.len == 0:
+      raiseCli("cdFilterFileExt requires non-empty fileExts")
+  else:
+    result.exts = @[]
+
+proc applyValidArgs(
+    c: Command,
+    values: openArray[Completion],
+    directives: CompletionDirectives,
+    fileExts: openArray[string],
+) =
+  let spec = checkCompletionSpec(values, directives, fileExts)
+  c.validArgs = spec.comps
+  c.validArgsFunction = nil
+  c.validArgsDirectives = spec.directives
+  c.validArgsFileExts = spec.exts
+
+proc setValidArgs*(
+    c: Command,
+    values: openArray[string],
+    directives: CompletionDirectives = {cdNoFileComp},
+    fileExts: openArray[string] = [],
+) =
+  ## Статические значения по строкам. Пустой массив очищает список и функцию.
+  ## Static string values. An empty array clears the list and the function.
+  var comps = newSeqOfCap[Completion](values.len)
+  for v in values:
+    comps.add completion(v)
+  applyValidArgs(c, comps, directives, fileExts)
+
+proc setValidArgs*(
+    c: Command,
+    values: openArray[Completion],
+    directives: CompletionDirectives = {cdNoFileComp},
+    fileExts: openArray[string] = [],
+) =
+  ## Статические значения с описаниями. Пустой массив очищает список и функцию.
+  ## Static values with descriptions. An empty array clears the list and the function.
+  applyValidArgs(c, values, directives, fileExts)
+
+proc setValidArgs*[T](c: Command, _: typedesc[T]) =
+  ## Авто-значения типа: enum даёт значения, пути — директивы. Тип без
+  ## значений, директив и расширений — ошибка компиляции.
+  ## Automatic values of the type: an enum gives values, a path gives directives.
+  ## A type with no values, directives, or extensions is a compile error.
+  mixin autoCompletions, autoDirectives, autoFileExts, hasStaticCompletion
+  when not hasStaticCompletion(T):
+    {.error: "type has no static completion values, directives, or file extensions".}
+  applyValidArgs(c, autoCompletions(T), autoDirectives(T), autoFileExts(T))
+
+proc setValidArgsFunction*(
+    c: Command,
+    fn: proc(ctx: CompletionContext): seq[Completion] {.closure.},
+) =
+  ## Функция со списком получает `{cdNoFileComp}` и не может задать директивы.
+  ## A list-returning function gets `{cdNoFileComp}` and cannot set directives.
+  let wrapped: CompletionFunc = proc(ctx: CompletionContext): CompletionResult =
+    completionResult(fn(ctx), {cdNoFileComp})
+  c.validArgs = @[]
+  c.validArgsFunction = wrapped
+  c.validArgsDirectives = {cdNoFileComp}
+  c.validArgsFileExts = @[]
+
+proc setValidArgsFunction*(c: Command, fn: CompletionFunc) =
+  ## Полная функция: директивы и расширения приходят из её результата.
+  ## A full function: directives and extensions come from its result.
+  c.validArgs = @[]
+  c.validArgsFunction = fn
+  c.validArgsDirectives = {}
+  c.validArgsFileExts = @[]
+
+proc clearValidArgs*(c: Command) =
+  ## Очищает список, функцию, директивы и расширения.
+  ## Clears the list, the function, the directives, and the extensions.
+  c.validArgs = @[]
+  c.validArgsFunction = nil
+  c.validArgsDirectives = {}
+  c.validArgsFileExts = @[]
+
+proc completionFlagIndex(c: Command, flag: string): int =
+  ## `env`, `--env`, `-e`, `e`: сначала длинное имя/алиас, потом короткое.
+  ## `env`, `--env`, `-e`, `e`: the long name/alias first, then the short one.
+  var name = flag
+  if name.startsWith("--"):
+    name = name[2 .. ^1]
+  elif name.len > 1 and name[0] == '-':
+    name = name[1 .. ^1]
+  if name.len == 0:
+    raiseCli("flag name is empty", flag)
+  let byLong = c.flags.findLong(name)
+  if byLong.isSome:
+    return byLong.get
+  if name.len == 1:
+    let byShort = c.flags.findShort(name[0])
+    if byShort.isSome:
+      return byShort.get
+  raiseCli("unknown flag: --" & name, name)
+
+proc setFlagCompletionSubtree(
+    node: Command,
+    canonical: string,
+    values: seq[Completion],
+    directives: CompletionDirectives,
+    fileExts: seq[string],
+) =
+  let idx = node.flags.findLong(canonical)
+  if idx.isSome:
+    node.flags.setValueCompletion(idx.get, values, directives, fileExts)
+  for child in node.subcommands:
+    setFlagCompletionSubtree(child, canonical, values, directives, fileExts)
+
+proc setFlagCompletionFunctionSubtree(
+    node: Command,
+    canonical: string,
+    fn: CompletionFunc,
+    directives: CompletionDirectives,
+) =
+  let idx = node.flags.findLong(canonical)
+  if idx.isSome:
+    node.flags.setValueCompletion(idx.get, fn, directives)
+  for child in node.subcommands:
+    setFlagCompletionFunctionSubtree(child, canonical, fn, directives)
+
+proc clearFlagCompletionSubtree(node: Command, canonical: string) =
+  let idx = node.flags.findLong(canonical)
+  if idx.isSome:
+    node.flags.clearValueCompletion(idx.get)
+  for child in node.subcommands:
+    clearFlagCompletionSubtree(child, canonical)
+
+proc resolveValueFlag(c: Command, flag: string): string =
+  ## Находит флаг и его каноническое имя; bool-флаг значения не принимает.
+  ## Finds the flag and its canonical name; a bool flag takes no value.
+  let idx = completionFlagIndex(c, flag)
+  result = c.flags.longName(idx)
+  if not c.flags.takesValue(idx):
+    raiseCli("bool flag has no value completion", result)
+
+proc setFlagCompletion*(
+    c: Command,
+    flag: string,
+    values: openArray[string],
+    directives: CompletionDirectives = {cdNoFileComp},
+    fileExts: openArray[string] = [],
+) =
+  ## Статические значения флага по строкам, для всей ветки persistent-копий.
+  ## Static string values of the flag, for the whole persistent-copy subtree.
+  let canonical = resolveValueFlag(c, flag)
+  var comps = newSeqOfCap[Completion](values.len)
+  for v in values:
+    comps.add completion(v)
+  let spec = checkCompletionSpec(comps, directives, fileExts)
+  setFlagCompletionSubtree(c, canonical, spec.comps, spec.directives, spec.exts)
+
+proc setFlagCompletion*(
+    c: Command,
+    flag: string,
+    values: openArray[Completion],
+    directives: CompletionDirectives = {cdNoFileComp},
+    fileExts: openArray[string] = [],
+) =
+  ## Статические значения флага с описаниями. / Static values with descriptions.
+  let canonical = resolveValueFlag(c, flag)
+  let spec = checkCompletionSpec(values, directives, fileExts)
+  setFlagCompletionSubtree(c, canonical, spec.comps, spec.directives, spec.exts)
+
+proc setFlagCompletion*(
+    c: Command,
+    flag: string,
+    fn: proc(ctx: CompletionContext): seq[Completion] {.closure.},
+) =
+  ## Функция со списком: `{cdNoFileComp}`, директивы задать нельзя.
+  ## A list-returning function: `{cdNoFileComp}`, directives cannot be set.
+  let canonical = resolveValueFlag(c, flag)
+  let wrapped: CompletionFunc = proc(ctx: CompletionContext): CompletionResult =
+    completionResult(fn(ctx), {cdNoFileComp})
+  setFlagCompletionFunctionSubtree(c, canonical, wrapped, {cdNoFileComp})
+
+proc setFlagCompletion*(c: Command, flag: string, fn: CompletionFunc) =
+  ## Полная функция дополнения значения. / Full value completion function.
+  let canonical = resolveValueFlag(c, flag)
+  setFlagCompletionFunctionSubtree(c, canonical, fn, {})
+
+proc clearFlagCompletion*(c: Command, flag: string) =
+  ## Очищает всё, включая директивы и расширения, во всей ветке копий.
+  ## Clears everything, including directives and extensions, in the whole copy subtree.
+  let idx = completionFlagIndex(c, flag)
+  clearFlagCompletionSubtree(c, c.flags.longName(idx))
 
 template declareHook(setName, field: untyped) =
   proc setName*(c: Command, body: Handler) =
@@ -408,6 +656,7 @@ proc addFlag*[T: CliValue](
   ## Scalar. The last mention replaces the value.
   ## Without `required` and without an explicit default, absence leaves the variable alone.
   mixin argHint
+  mixin autoCompletions, autoDirectives, autoFileExts
   when T is bool:
     guardPolicy(name, required, default.isSome, true)
     const takes = false
@@ -468,6 +717,9 @@ proc addFlag*[T: CliValue](
       defaultText: showDefault(fallback),
       hidden: hidden,
       deprecated: deprecated,
+      valueCompletions: autoCompletions(T),
+      valueDirectives: autoDirectives(T),
+      valueFileExts: autoFileExts(T),
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -501,6 +753,7 @@ proc addFlag*[T: CliValue](
   ## leaves the variable unchanged. `ParsingFlagError.raw` carries the segment,
   ## not the whole token.
   mixin argHint
+  mixin autoCompletions, autoDirectives, autoFileExts
   guardPolicy(name, required, default.isSome, false)
   let
     canonical = name
@@ -545,6 +798,9 @@ proc addFlag*[T: CliValue](
       required: must,
       hidden: hidden,
       deprecated: deprecated,
+      valueCompletions: autoCompletions(T),
+      valueDirectives: autoDirectives(T),
+      valueFileExts: autoFileExts(T),
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -568,6 +824,7 @@ proc addFlag*[T: CliValue](
   ## `default` is the inner `T`. The variable receives `some`, not a nested option.
   ## Absence without a default and without `required` stores `none`, even if a value was already there.
   mixin argHint
+  mixin autoCompletions, autoDirectives, autoFileExts
   guardPolicy(name, required, default.isSome, false)
   let
     canonical = name
@@ -606,6 +863,9 @@ proc addFlag*[T: CliValue](
       defaultText: showDefault(fallback),
       hidden: hidden,
       deprecated: deprecated,
+      valueCompletions: autoCompletions(T),
+      valueDirectives: autoDirectives(T),
+      valueFileExts: autoFileExts(T),
       onValue: onValue,
       onAbsent: onAbsent,
     )
@@ -1427,6 +1687,10 @@ proc executeCode*(root: Command, tokens: seq[string] = commandLineParams()): int
   ## Like `execute`, but returns the exit code of an int handler (0 when the
   ## handler has no code or there is none). An async run does not run here:
   ## `waitFor` is not called.
+  if completionInvoker != nil:
+    let handled = completionInvoker(root, tokens)
+    if handled.isSome:
+      return handled.get
   let step = prepare(root, tokens)
   if step.done:
     return step.code
@@ -1440,6 +1704,10 @@ proc executeAsync*(root: Command, tokens: seq[string] = commandLineParams()): Fu
   ## `waitFor` внутри sync API не вызывается.
   ## Like `executeCode`, but it can run an async handler. A sync handler
   ## runs here too. Sync APIs never call `waitFor`.
+  if completionInvoker != nil:
+    let handled = completionInvoker(root, tokens)
+    if handled.isSome:
+      return handled.get
   let step = prepare(root, tokens)
   if step.done:
     return step.code
