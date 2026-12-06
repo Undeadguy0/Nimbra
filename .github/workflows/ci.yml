@@ -1,5 +1,8 @@
 name: CI
 on: [push, pull_request]
+
+# No artifact upload: local *.techspec files are ignored by git and never leave
+# the runner. A tracked *.techspec fails the job below.
 jobs:
   test:
     strategy:
@@ -8,12 +11,35 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         nim: ["2.2.10", "2.4.x"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: jiro4989/setup-nim-action@v2
         with:
           nim-version: ${{ matrix.nim }}
           repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Reject tracked tech specs
+        shell: bash
+        run: |
+          tracked="$(git ls-files | grep -E '(^|/)[^/]*\.techspec$' || true)"
+          if [ -n "$tracked" ]; then
+            echo "Tracked *.techspec files are not allowed:" >&2
+            echo "$tracked" >&2
+            exit 1
+          fi
+
+      - name: Report available shells
+        shell: bash
+        run: |
+          for name in bash zsh fish pwsh nu; do
+            if command -v "$name" >/dev/null 2>&1; then
+              echo "$name: available"
+            else
+              echo "$name: missing; runtime tests skip it via shellUsable"
+            fi
+          done
+
       - run: nimble install -y --depsOnly
       - run: nimble test -y
       - run: nimble check

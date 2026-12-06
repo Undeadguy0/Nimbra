@@ -254,26 +254,212 @@ app.setRun proc(args: seq[string]): Future[void] {.async.} =
 discard waitFor app.executeAsync()
 ```
 
-### Completion
+### Dynamic completion
 
-`completionScript(root, shell)` writes a completion script. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`.
+`import nimbra` installs dynamic completion. The program answers two reserved entry points before parsing, before hooks, and before `run`:
 
-The script lists subcommands, command aliases, long flags, flag aliases, short flags, and, except in Nushell, `--flag=` for flags that take a value. Automatic help and version are included when they are available. A user flag named `help` is not listed twice. Values that cannot be known from the command tree are not included. Hidden and deprecated commands and flags are omitted.
+- `__complete ...` — the protocol the generated scripts call on `<TAB>`.
+- `completion <shell>` — prints a script for `bash`, `zsh`, `fish`, `pwsh`, or `nu`.
 
-`completionScript` comes from `nimbra` or from `nimbra/commands/complete`. A direct `import nimbra/commands/command` does not provide it.
+A user command or alias named `completion` overrides the built-in one; `__complete` stays reserved. `completion` with no argument, an unknown shell, or more than one argument prints a usage line to stderr and exits 2. `completion --help` prints help and exits 0.
 
-Bash, zsh, fish, and PowerShell follow the words already typed. They offer the flags of that command, including persistent flags inherited from its parents, and the names and aliases of its own subcommands. A flag that belongs to another subcommand is not offered. A flag that takes a value consumes the next word, so `app --config serve` stays on `app`. After a completed `--`, no flags are offered. Nushell gets one `extern` per command path, with a type on value flags (`--port(-p): int`) and no `--flag=` token.
+The scripts do not embed positional or flag values: they ask the running program, so subcommands, aliases, flags, and values always match the current binary. Hidden and deprecated commands and flags are omitted, automatic help and version are added when available, and no `--flag=` token is emitted for Nushell.
+
+```nim
+import std/options
+import nimbra
+
+type Env = enum
+  envDev = "dev"
+  envProd = "prod"
+
+var env = envDev
+let app = newCommand("deploy", help = "deploy things")
+app.addFlag("env", env, short = some('e'), default = some(envDev),
+            help = "target environment")
+app.setFlagCompletion("env", ["dev", "staging", "prod"])
+
+let target = newCommand("target", help = "work with a target")
+target.setValidArgs(["web", "api", "worker"])
+target.setRun proc(args: seq[string]) =
+  echo "target: ", args
+
+let remote = newCommand("remote", help = "manage a remote")
+remote.setValidArgs(Env)
+remote.setRun proc(args: seq[string]) =
+  echo "remote in ", $env
+
+app.add target
+app.add remote
+
+when isMainModule:
+  app.executeOrQuit()
+```
+
+```
+$ deploy __complete remote ""
+dev
+prod
+:nofile
+$ deploy __complete -
+--env
+-e
+--help
+-h
+:nofile
+```
+
+#### Positional values: `validArgs` and `validArgsFunction`
+
+- `setValidArgs(values)` stores static positional values. Strings or `Completion(value, description)` entries; empty values are dropped, duplicates keep the first occurrence. The default directives are `{cdNoFileComp}`. An empty array clears the list and the function.
+- `setValidArgs(SomeEnum)` uses the enum names. `setValidArgs(DirPath)` / `setValidArgs(FilePath)` use the path directives. A type with no values, directives, or extensions is a compile error.
+- `setValidArgsFunction(fn)` replaces the list. A `proc(ctx: CompletionContext): seq[Completion]` gets `{cdNoFileComp}` and cannot set directives; a full `CompletionFunc` returns `CompletionResult` and controls directives and extensions.
+- A callback that raises produces `{cdError}` plus a diagnostic on stderr; `__complete` still exits 0 so the shell does not report a failure.
+- `clearValidArgs` removes the list, function, directives, and extensions.
+- The fields `validArgs`, `validArgsFunction`, `validArgsDirectives`, and `validArgsFileExts` are public.
+
+```nim
+import nimbra
+
+let app = newCommand("app")
+app.setValidArgs([
+  completion("web", "web frontend"),
+  completion("api", "JSON API"),
+])
+
+let pick = newCommand("pick")
+pick.setValidArgsFunction proc(ctx: CompletionContext): CompletionResult =
+  completionResult(
+    [completion(ctx.current & "-one"), completion(ctx.current & "-two")],
+    directives = {cdNoFileComp, cdKeepOrder},
+  )
+```
+
+#### Flag values: `setFlagCompletion`
+
+`setFlagCompletion` resolves the flag by long name, alias, `--name`, short name, or `-s`, rejects an unknown or bool flag with `CliSettingError`, and then stores the completion for the flag and its persistent copies in the whole subtree. A registration made before `add` is copied to a child added later; a registration on a child does not touch parents or siblings.
+
+```nim
+import std/options
+import nimbra
+
+var env = "dev"
+var config = ""
+let app = newCommand("app")
+app.addFlag("env", env, short = some('e'), default = some("dev"))
+app.addFlag("config", config)
+
+app.setFlagCompletion("env", [
+  completion("dev", "local"),
+  completion("staging", "pre-production"),
+  completion("prod", "production"),
+])
+app.setFlagCompletion("config",
+  proc(ctx: CompletionContext): CompletionResult =
+    completionResult(["app.toml"], directives = {cdFilterFileExt},
+                     fileExts = ["toml", "yaml"]))
+```
+
+A flag whose type is an enum or a path gets completion values or directives without a call. An explicit `setFlagCompletion` overrides them; `clearFlagCompletion` removes the completion and does not restore the automatic one. The function forms follow `setValidArgsFunction`: a list gets `{cdNoFileComp}`, while a `CompletionFunc` controls the result.
+
+#### Literal and Choice
+
+`Literal[V]` is a `distinct string` whose allowed values are the static list `V`. `literalType Name, @[...]` creates a hidden constant and `type Name = Literal[const]`. `Choice[E, style]` is an enum value rendered to a CLI string with `NameStyle` (`nsAsIs`, `nsLower`, `nsCamelCase`, `nsPascalCase`, `nsSnakeCase`, `nsKebabCase`, `nsScreamingSnakeCase`). `intoLiteral(E, style)` renders an enum for use as a `const` list.
+
+Both types provide `fromString` (`ValueError`, which the parser turns into `ParsingFlagError`), `$`, `argHint` (`a|b|c`), automatic completions (`{cdNoFileComp}`), the compile-time constructors `literal(T, "a")` and `choice(T, "a")`, and `toEnum` for `Choice`. Validation is a compile error: an empty list, an empty value, a `|` inside a value, duplicate literal values, and rendered enum names that collide are all rejected on first use.
+
+```nim
+import nimbra
+
+literalType Env, @["dev", "stage", "prod"]
+
+type Format = enum
+  fmtJson = "json"
+  fmtYaml = "yaml"
+
+const formats = intoLiteral(Format, nsKebabCase)
+type FormatArg = Literal[formats]
+
+type Level = enum
+  lvDebug = "debug"
+  lvInfo = "info"
+  lvWarn = "warn"
+
+type LevelArg = Choice[Level, nsLower]
+
+var env: Env
+var format: FormatArg
+var level: LevelArg
+let app = newCommand("app")
+app.addFlag("env", env)
+app.addFlag("format", format)
+app.addFlag("level", level)
+
+doAssert $literal(Env, "dev") == "dev"
+doAssert $choice(LevelArg, "info") == "info"
+```
+
+#### Directives
+
+| Directive | Protocol token | Effect |
+|-----------|----------------|--------|
+| `cdNoFileComp` | `nofile` | no file completion |
+| `cdNoSpace` | `nospace` | do not append a space; best-effort |
+| `cdFilterDirs` | `dirs` | only directories |
+| `cdFilterFiles` | `files` | only files |
+| `cdFilterFileExt` | `ext=nim,nims` | only these extensions; requires `fileExts` |
+| `cdKeepOrder` | `keeporder` | do not sort candidates |
+| `cdError` | `error` | callback failed; show no candidates |
+
+`validateDirectives` turns conflicts into `cdError` with a diagnostic: `cdNoFileComp` with a file or directory filter, `cdFilterDirs` together with `cdFilterFiles`, and `cdFilterFileExt` without extensions. `fileExts` without `cdFilterFileExt` is ignored. The last line of the protocol is always `:` plus comma-separated tokens, so an empty result is a single `:`.
+
+#### Shell scripts and installation
+
+```sh
+# bash (bash-completion, or source it from ~/.bashrc)
+deploy completion bash > ~/.local/share/bash-completion/completions/deploy
+
+# zsh (needs compinit and a writable fpath directory)
+deploy completion zsh > "${fpath[1]}/_deploy"
+
+# fish
+deploy completion fish > ~/.config/fish/completions/deploy.fish
+
+# PowerShell 7+ (add to $PROFILE to keep it)
+deploy completion pwsh | Out-String | Invoke-Expression
+
+# Nushell 0.116+ (autoload directory)
+deploy completion nu | save -f ~/.config/nushell/autoload/deploy.nu
+```
+
+Sources work too: `source <(deploy completion bash)`, `source <(deploy completion zsh)` after `compinit`, `deploy completion fish | source`, and `deploy completion nu | source`.
+
+Shell limits:
+
+| Shell | Limits |
+|-------|--------|
+| bash | 3.2+; `COMPREPLY` has no per-item descriptions; `nospace` is best-effort via `compopt`; `keeporder` needs bash 4.4+ |
+| zsh | descriptions and `nospace` work; requires `compinit` |
+| fish | descriptions work; `nospace` is not supported; `-k` keeps order |
+| PowerShell | 7+ only (5.1 unsupported); `nospace` and `keeporder` have no per-invocation switch and order is returned as-is |
+| Nushell | 0.116+; one `extern` per command path; no `--flag=` tokens; the script implements file completion itself |
+
+`completionScript(root, shell)` returns a script without printing it. `shell` is `shBash`, `shZsh`, `shFish`, `shPwsh`, or `shNushell`, or the strings `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. An unknown shell, or a root with an empty name, raises `CliSettingError`. It comes from `nimbra` or from `nimbra/commands/complete`; a direct `import nimbra/commands/command` does not provide it.
+
+#### Advanced: manual dispatch
+
+The built-in `completion` and `__complete` are enough with `execute` / `executeOrQuit`. Manual dispatch is only needed by a custom entry point that does its own argument handling. Keep everything else on `executeOrQuit`, so `__complete` still reaches the installed invoker.
 
 ```nim
 import nimbra
 import std/os
 
 let app = newCommand("app")
-case paramStr(1)
-of "completion":
-  stdout.write completionScript(app, paramStr(2))
-else:
-  app.executeOrQuit()
+let params = commandLineParams()
+if params.len > 0 and params[0] == "completion":
+  let args = if params.len > 1: params[1 .. ^1] else: newSeq[string]()
+  quit runCompletionCommand(app, args)
+app.executeOrQuit()
 ```
 
 ### Flag variable lifetime
@@ -286,6 +472,7 @@ else:
 - [x] Add `{.aliases.}` pragma support for aliases when using `defineCommand`.
 - [x] Add shell autocompletion support for `zsh`, `fish`, `bash`, and `pwsh`.
 - [x] Add optional autocompletion support for `nushell`.
+- [x] P3.1: dynamic completion — `validArgs`, `validArgsFunction`, `setFlagCompletion`, `Literal` / `Choice`, directives, and the built-in `completion` command.
 
 
 ---
@@ -295,13 +482,17 @@ else:
 ```
 nimbra/
 ├── src/                    # Source code
-│   ├── nimbra.nim          # Facade module: re-exports all public API
-│   ├── nimbra/commands/    # Import path nimbra/commands/* re-exports command, complete, flag
-│   ├── commands/           # Core command engine
-│   │   ├── command.nim     # Command tree, flag registration, argv parsing, hook execution
-│   │   ├── complete.nim    # Contextual completion scripts (own module)
+│   ├── nimbra.nim          # Facade module: re-exports the full public API, including choices and completion_types
+│   ├── nimbra/             # Import paths: nimbra/choices and nimbra/commands/*
+│   ├── choices.nim         # Literal, Choice, literalType, intoLiteral, renderName, NameStyle
+│   ├── commands/           # Core command engine and completion
+│   │   ├── command.nim     # Command tree, flag registration, argv parsing, hooks, validArgs / setFlagCompletion
+│   │   ├── completion_types.nim # Completion, directives, CompletionContext / CompletionResult, automatic values
+│   │   ├── completion_protocol.nim # __complete: context parsing, value sources, protocol output
+│   │   ├── complete.nim    # Shell script selection and the built-in completion command
+│   │   ├── completion/     # bash.nim, zsh.nim, fish.nim, pwsh.nim, nu.nim script generators
 │   │   ├── suggest.nim     # "did you mean" hints (Levenshtein, suggest, suggestCanon)
-│   │   ├── flag.nim        # FlagSet: storage, lookup, and invocation of flags
+│   │   ├── flag.nim        # FlagSet: storage, lookup, value completion, and invocation of flags
 │   │   └── arg_limits.nim  # ArgLimit type and constructors (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # CLI error hierarchy (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
 │   ├── stdconv.nim         # Built-in fromString parsers for CliValue concept (int, uint, float, char, string, bool, enum, IpAddress)
@@ -324,7 +515,17 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version as bool flags: =, clusters, false, last mention
 │   ├── test_changed.nim    # Explicit flag presence: changed / changedNames
 │   ├── test_async.nim      # Async run handlers, executeAsync / tryExecuteAsync
-│   ├── test_completion.nim # Contextual completion for bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Contextual completion script tests for all five shells
+│   ├── test_completion_types.nim # Completion types, directives, automatic values
+│   ├── test_completion_fields.nim # validArgs / validArgsFunction / setFlagCompletion fields
+│   ├── test_completion_protocol.nim # __complete context parsing and output
+│   ├── test_completion_runtime.nim # Protocol and shell integration (+ completion_demo_app.nim fixture)
+│   ├── test_choices.nim    # Literal, Choice, literalType, intoLiteral, renderName
+│   ├── test_shell_bash.nim # bash script shape and runtime
+│   ├── test_shell_zsh.nim  # zsh script shape and runtime
+│   ├── test_shell_fish.nim # fish script shape and runtime
+│   ├── test_shell_pwsh.nim # PowerShell script shape and runtime
+│   ├── test_shell_nu.nim   # Nushell script shape and runtime
 │   ├── test_output.nim     # root.out / root.err, printError (+ silent_app.nim fixture)
 │   ├── test_deprecated.nim # Deprecated command and flag warnings
 │   ├── test_suggest.nim    # "did you mean" for commands and long flags
@@ -343,11 +544,15 @@ nimbra/
 
 | File | Responsibility |
 |------|----------------|
-| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `arg_limits`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. This is the single public import for users. |
-| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `subcommands`, `aliases`, `flagSet`. Does not include completion. |
-| `commands/complete.nim` | **Completion**: `Shell`, `completionScript`. Import `nimbra` or `nimbra/commands/complete`. `import nimbra/commands/command` does not provide `completionScript`. |
+| `nimbra.nim` | **Facade**. Exports `exceptions`, `stdconv`, `choices`, `arg_limits`, `completion_types`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. This is the single public import for users. |
+| `choices.nim` | **Literals and choices**: `NameStyle`, `splitWords`, `renderName`, `Literal`, `literalType`, `Choice`, `toEnum`, `intoLiteral`. Compile-time checks for lists and rendered names; `argHint` and automatic completions. |
+| `commands/command.nim` | **Command engine**: `Command` ref object, `Parsed` result, `newCommand`, `add`, `addFlag` (3 overloads: scalar, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, hook setters, `setValidArgs` / `setValidArgsFunction` / `setFlagCompletion`, `subcommands`, `aliases`, `flagSet`. Does not include shell scripts. |
+| `commands/completion_types.nim` | **Completion values**: `Completion`, `CompletionDirective` / `CompletionDirectives`, `CompletionResult`, `CompletionContext`, `CompletionFunc`, `completion`, `completionResult`, `validateDirectives`, `staticCompletions`, `autoCompletions`, `hasStaticCompletion`. |
+| `commands/completion_protocol.nim` | **`__complete` core**: context parsing before the current word, positional / flag sources, directive normalization, `completeForContext` and `runComplete`. Calls no `run` and no hooks. |
+| `commands/complete.nim` | **Completion entry points**: `Shell`, `completionScript`, `runCompletionCommand`, `handleReservedCommands`. Import `nimbra` or `nimbra/commands/complete`. `import nimbra/commands/command` does not provide `completionScript`. |
+| `commands/completion/` | **Shell generators**: `bash.nim`, `zsh.nim`, `fish.nim`, `pwsh.nim`, `nu.nim`. Each script calls `<program> __complete`. |
 | `commands/suggest.nim` | **"did you mean"**: `levenshtein`, `suggest` (distance ≤ 2 or a prefix of length ≥ 2, at most 3, closer first), `suggestCanon` (an alias maps to the canonical name). |
-| `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance. |
+| `commands/flag.nim` | **Flag storage**: `Flag` object, `FlagSet` with `seq[Flag]` + `byLong`/`byShort` index tables, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` extraction for inheritance, value completion storage. |
 | `commands/arg_limits.nim` | **ArgLimit**: `min`/`max` bounds, constructors (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), `holds` validator. |
 | `exceptions.nim` | **Error hierarchy**: `CliError` (base), `ParsingFlagError` (flag + raw + suggestions), `MissingFlagError` (flag), `CliSettingError` (flag), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), constructors, `$` formatter, `exitCode`, `printError`, `gracefulHandle`, `toCliError` for Result interop. |
 | `stdconv.nim` | **Built-in parsers**: `CliValue` concept (`fromString(typedesc[T], string)`), `argHint` for help, `fromString` overloads for `int`, `uint`, `float`, `char`, `string`, `bool`, enums, `IpAddress`. |
@@ -594,26 +799,212 @@ app.setRun proc(args: seq[string]): Future[void] {.async.} =
 discard waitFor app.executeAsync()
 ```
 
-### Дополнение в шелле
+### Динамический completion
 
-`completionScript(root, shell)` пишет скрипт дополнения. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестный shell и корень с пустым именем дают `CliSettingError`.
+`import nimbra` включает динамический completion. Программа отвечает на две зарезервированные точки входа до разбора argv, до хуков и до `run`:
 
-Скрипт содержит подкоманды, алиасы команд, длинные флаги, алиасы флагов, короткие флаги и, кроме Nushell, `--flag=` у флагов со значением. Автоматические help и version попадают в скрипт, когда они доступны. Свой флаг `help` не дублируется. Значения, которых нет в дереве команд, не подставляются. Скрытые и устаревшие команды и флаги не попадают в скрипт.
+- `__complete ...` — протокол, который сгенерированные скрипты зовут по `<TAB>`.
+- `completion <shell>` — печатает скрипт для `bash`, `zsh`, `fish`, `pwsh` или `nu`.
 
-`completionScript` берётся из `nimbra` или из `nimbra/commands/complete`. Прямой `import nimbra/commands/command` его не даёт.
+Своя команда или алиас `completion` перекрывает встроенную; `__complete` зарезервирован всегда. `completion` без аргумента, с неизвестной оболочкой или с лишним аргументом печатает usage в stderr и выходит с кодом 2. `completion --help` печатает help и выходит с 0.
 
-Bash, zsh, fish и PowerShell смотрят на уже введённые слова. Они предлагают флаги этой команды, включая persistent-флаги предков, и имена с алиасами её собственных подкоманд. Флаг другой подкоманды не предлагается. Флаг со значением забирает следующее слово, поэтому `app --config serve` остаётся на `app`. После завершённого `--` флаги не предлагаются. Nushell получает отдельный `extern` на каждый путь команды, с типом у флага-значения (`--port(-p): int`) и без токена `--flag=`.
+В скриптах нет позиционных или флаговых значений: они спрашивают саму программу, поэтому подкоманды, алиасы, флаги и значения всегда совпадают с текущим бинарником. Скрытые и устаревшие команды и флаги не попадают в ответ, автоматические help и version добавляются, когда доступны, а токен `--flag=` не печатается для Nushell.
+
+```nim
+import std/options
+import nimbra
+
+type Env = enum
+  envDev = "dev"
+  envProd = "prod"
+
+var env = envDev
+let app = newCommand("deploy", help = "deploy things")
+app.addFlag("env", env, short = some('e'), default = some(envDev),
+            help = "target environment")
+app.setFlagCompletion("env", ["dev", "staging", "prod"])
+
+let target = newCommand("target", help = "work with a target")
+target.setValidArgs(["web", "api", "worker"])
+target.setRun proc(args: seq[string]) =
+  echo "target: ", args
+
+let remote = newCommand("remote", help = "manage a remote")
+remote.setValidArgs(Env)
+remote.setRun proc(args: seq[string]) =
+  echo "remote in ", $env
+
+app.add target
+app.add remote
+
+when isMainModule:
+  app.executeOrQuit()
+```
+
+```
+$ deploy __complete remote ""
+dev
+prod
+:nofile
+$ deploy __complete -
+--env
+-e
+--help
+-h
+:nofile
+```
+
+#### Позиционные значения: `validArgs` и `validArgsFunction`
+
+- `setValidArgs(values)` задаёт статические позиционные значения. Строки или `Completion(value, description)`; пустые значения отбрасываются, при дубликатах побеждает первое вхождение. Директивы по умолчанию — `{cdNoFileComp}`. Пустой массив очищает список и функцию.
+- `setValidArgs(SomeEnum)` берёт имена enum. `setValidArgs(DirPath)` / `setValidArgs(FilePath)` берут директивы путей. Тип без значений, директив и расширений — ошибка компиляции.
+- `setValidArgsFunction(fn)` заменяет список. `proc(ctx: CompletionContext): seq[Completion]` получает `{cdNoFileComp}` и не может задать директивы; полный `CompletionFunc` возвращает `CompletionResult` и управляет директивами и расширениями.
+- Callback, который кинул исключение, даёт `{cdError}` и diagnostic в stderr; `__complete` всё равно выходит с 0, чтобы оболочка не сообщала об ошибке процесса.
+- `clearValidArgs` убирает список, функцию, директивы и расширения.
+- Поля `validArgs`, `validArgsFunction`, `validArgsDirectives`, `validArgsFileExts` публичны.
+
+```nim
+import nimbra
+
+let app = newCommand("app")
+app.setValidArgs([
+  completion("web", "web frontend"),
+  completion("api", "JSON API"),
+])
+
+let pick = newCommand("pick")
+pick.setValidArgsFunction proc(ctx: CompletionContext): CompletionResult =
+  completionResult(
+    [completion(ctx.current & "-one"), completion(ctx.current & "-two")],
+    directives = {cdNoFileComp, cdKeepOrder},
+  )
+```
+
+#### Значения флагов: `setFlagCompletion`
+
+`setFlagCompletion` находит флаг по длинному имени, алиасу, `--name`, короткому имени или `-s`, отвергает неизвестный и bool-флаг ошибкой `CliSettingError`, а затем сохраняет completion для флага и его persistent-копий во всём поддереве. Регистрация до `add` копируется ребёнку, добавленному позже; регистрация на ребёнке не трогает родителей и соседей.
+
+```nim
+import std/options
+import nimbra
+
+var env = "dev"
+var config = ""
+let app = newCommand("app")
+app.addFlag("env", env, short = some('e'), default = some("dev"))
+app.addFlag("config", config)
+
+app.setFlagCompletion("env", [
+  completion("dev", "local"),
+  completion("staging", "pre-production"),
+  completion("prod", "production"),
+])
+app.setFlagCompletion("config",
+  proc(ctx: CompletionContext): CompletionResult =
+    completionResult(["app.toml"], directives = {cdFilterFileExt},
+                     fileExts = ["toml", "yaml"]))
+```
+
+Флаг с типом enum или путём получает значения или директивы без вызова. Явный `setFlagCompletion` их перекрывает; `clearFlagCompletion` убирает completion и не возвращает автоматический. Функциональные формы повторяют `setValidArgsFunction`: список получает `{cdNoFileComp}`, а `CompletionFunc` управляет результатом.
+
+#### Literal и Choice
+
+`Literal[V]` — `distinct string`, допустимые значения которого заданы статическим списком `V`. `literalType Name, @[...]` создаёт скрытую константу и `type Name = Literal[const]`. `Choice[E, style]` — значение enum, отображаемое в CLI-строку через `NameStyle` (`nsAsIs`, `nsLower`, `nsCamelCase`, `nsPascalCase`, `nsSnakeCase`, `nsKebabCase`, `nsScreamingSnakeCase`). `intoLiteral(E, style)` рендерит enum в список, пригодный для `const`.
+
+Оба типа дают `fromString` (`ValueError`, который парсер превращает в `ParsingFlagError`), `$`, `argHint` (`a|b|c`), автоматические completion-значения (`{cdNoFileComp}`), compile-time конструкторы `literal(T, "a")` и `choice(T, "a")`, а для `Choice` ещё и `toEnum`. Проверка — ошибка компиляции: пустой список, пустое значение, `|` внутри значения, дубликаты литералов и совпавшие после рендеринга имена enum отвергаются при первом использовании.
+
+```nim
+import nimbra
+
+literalType Env, @["dev", "stage", "prod"]
+
+type Format = enum
+  fmtJson = "json"
+  fmtYaml = "yaml"
+
+const formats = intoLiteral(Format, nsKebabCase)
+type FormatArg = Literal[formats]
+
+type Level = enum
+  lvDebug = "debug"
+  lvInfo = "info"
+  lvWarn = "warn"
+
+type LevelArg = Choice[Level, nsLower]
+
+var env: Env
+var format: FormatArg
+var level: LevelArg
+let app = newCommand("app")
+app.addFlag("env", env)
+app.addFlag("format", format)
+app.addFlag("level", level)
+
+doAssert $literal(Env, "dev") == "dev"
+doAssert $choice(LevelArg, "info") == "info"
+```
+
+#### Директивы
+
+| Директива | Токен протокола | Действие |
+|-----------|-----------------|----------|
+| `cdNoFileComp` | `nofile` | без дополнения файлами |
+| `cdNoSpace` | `nospace` | не добавлять пробел; best-effort |
+| `cdFilterDirs` | `dirs` | только каталоги |
+| `cdFilterFiles` | `files` | только файлы |
+| `cdFilterFileExt` | `ext=nim,nims` | только эти расширения; нужен `fileExts` |
+| `cdKeepOrder` | `keeporder` | не сортировать кандидатов |
+| `cdError` | `error` | callback упал; кандидатов нет |
+
+`validateDirectives` превращает конфликты в `cdError` с diagnostic: `cdNoFileComp` с файловым или каталоговым фильтром, `cdFilterDirs` вместе с `cdFilterFiles`, `cdFilterFileExt` без расширений. `fileExts` без `cdFilterFileExt` игнорируется. Последняя строка протокола всегда `:` и список токенов через запятую, поэтому пустой результат — это один `:`.
+
+#### Скрипты и установка
+
+```sh
+# bash (bash-completion или source из ~/.bashrc)
+deploy completion bash > ~/.local/share/bash-completion/completions/deploy
+
+# zsh (нужны compinit и записываемый каталог из fpath)
+deploy completion zsh > "${fpath[1]}/_deploy"
+
+# fish
+deploy completion fish > ~/.config/fish/completions/deploy.fish
+
+# PowerShell 7+ (добавьте в $PROFILE, чтобы сохранить)
+deploy completion pwsh | Out-String | Invoke-Expression
+
+# Nushell 0.116+ (каталог autoload)
+deploy completion nu | save -f ~/.config/nushell/autoload/deploy.nu
+```
+
+Работает и через source: `source <(deploy completion bash)`, `source <(deploy completion zsh)` после `compinit`, `deploy completion fish | source`, `deploy completion nu | source`.
+
+Ограничения оболочек:
+
+| Оболочка | Ограничения |
+|----------|-------------|
+| bash | 3.2+; в `COMPREPLY` нет описаний для отдельных пунктов; `nospace` — best-effort через `compopt`; `keeporder` нужен bash 4.4+ |
+| zsh | описания и `nospace` работают; нужен `compinit` |
+| fish | описания работают; `nospace` не поддерживается; `-k` сохраняет порядок |
+| PowerShell | только 7+ (5.1 не поддерживается); у `nospace` и `keeporder` нет переключателя на вызов, порядок возвращается как есть |
+| Nushell | 0.116+; отдельный `extern` на путь команды; без токенов `--flag=`; файловое дополнение реализует сам скрипт |
+
+`completionScript(root, shell)` возвращает скрипт, ничего не печатая. `shell` — `shBash`, `shZsh`, `shFish`, `shPwsh` или `shNushell`, либо строки `"bash"`, `"zsh"`, `"fish"`, `"pwsh"` / `"powershell"`, `"nushell"` / `"nu"`. Неизвестная оболочка и корень с пустым именем дают `CliSettingError`. Функция доступна из `nimbra` и из `nimbra/commands/complete`; прямой `import nimbra/commands/command` её не даёт.
+
+#### Advanced: ручной диспетчер
+
+Встроенных `completion` и `__complete` достаточно вместе с `execute` / `executeOrQuit`. Ручной диспетчер нужен только своей точке входа, которая сама разбирает аргументы. Остальное оставляйте на `executeOrQuit`, чтобы `__complete` всё равно дошёл до установленного invoker.
 
 ```nim
 import nimbra
 import std/os
 
 let app = newCommand("app")
-case paramStr(1)
-of "completion":
-  stdout.write completionScript(app, paramStr(2))
-else:
-  app.executeOrQuit()
+let params = commandLineParams()
+if params.len > 0 and params[0] == "completion":
+  let args = if params.len > 1: params[1 .. ^1] else: newSeq[string]()
+  quit runCompletionCommand(app, args)
+app.executeOrQuit()
 ```
 
 ### Время жизни переменных флагов
@@ -626,6 +1017,7 @@ else:
 - [x] Добавить прагму `{.aliases.}` для псевдонимов при использовании `defineCommand`.
 - [x] Добавить поддержку автодополнения в `zsh`, `fish`, `bash` и `pwsh`.
 - [x] Добавить поддержку автодополнения в `nushell` (опционально).
+- [x] P3.1: динамический completion — `validArgs`, `validArgsFunction`, `setFlagCompletion`, `Literal` / `Choice`, директивы и встроенная команда `completion`.
 
 
 ---
@@ -635,13 +1027,17 @@ else:
 ```
 nimbra/
 ├── src/                    # Исходный код
-│   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API
-│   ├── nimbra/commands/    # Путь импорта nimbra/commands/* реэкспортирует command, complete, flag
-│   ├── commands/           # Ядро команд
-│   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, запуск хуков
-│   │   ├── complete.nim    # Контекстные скрипты completion (отдельный модуль)
+│   ├── nimbra.nim          # Фасадный модуль: реэкспортирует весь публичный API, включая choices и completion_types
+│   ├── nimbra/             # Пути импорта: nimbra/choices и nimbra/commands/*
+│   ├── choices.nim         # Literal, Choice, literalType, intoLiteral, renderName, NameStyle
+│   ├── commands/           # Ядро команд и completion
+│   │   ├── command.nim     # Дерево команд, регистрация флагов, разбор argv, хуки, validArgs / setFlagCompletion
+│   │   ├── completion_types.nim # Completion, директивы, CompletionContext / CompletionResult, авто-значения
+│   │   ├── completion_protocol.nim # __complete: разбор контекста, источники значений, вывод протокола
+│   │   ├── complete.nim    # Выбор скрипта оболочки и встроенная команда completion
+│   │   ├── completion/     # Генераторы bash.nim, zsh.nim, fish.nim, pwsh.nim, nu.nim
 │   │   ├── suggest.nim     # Подсказки «did you mean» (Левенштейн, suggest, suggestCanon)
-│   │   ├── flag.nim        # FlagSet: хранение, поиск и вызов флагов
+│   │   ├── flag.nim        # FlagSet: хранение, поиск, completion значений и вызов флагов
 │   │   └── arg_limits.nim  # Тип ArgLimit и конструкторы (noArgs, exact, atLeast, atMost, between)
 │   ├── exceptions.nim      # Иерархия ошибок CLI (CliError, ParsingFlagError, MissingFlagError, CliSettingError, UnknownCommandError, ArgCountError)
 │   ├── stdconv.nim         # Встроенные парсеры fromString для концепта CliValue (int, uint, float, char, string, bool, enum, IpAddress)
@@ -664,7 +1060,17 @@ nimbra/
 │   ├── test_auto_flags.nim # --help/--version как bool-флаги: =, кластеры, false, последнее упоминание
 │   ├── test_changed.nim    # Явное присутствие флага: changed / changedNames
 │   ├── test_async.nim      # Async-обработчики, executeAsync / tryExecuteAsync
-│   ├── test_completion.nim # Контекстный completion для bash, zsh, fish, pwsh, nushell
+│   ├── test_completion.nim # Тесты контекстных completion-скриптов для всех пяти оболочек
+│   ├── test_completion_types.nim # Типы completion, директивы, авто-значения
+│   ├── test_completion_fields.nim # Поля validArgs / validArgsFunction / setFlagCompletion
+│   ├── test_completion_protocol.nim # Разбор контекста и вывод __complete
+│   ├── test_completion_runtime.nim # Протокол и интеграция оболочек (+ фикстура completion_demo_app.nim)
+│   ├── test_choices.nim    # Literal, Choice, literalType, intoLiteral, renderName
+│   ├── test_shell_bash.nim # Форма и запуск bash-скрипта
+│   ├── test_shell_zsh.nim  # Форма и запуск zsh-скрипта
+│   ├── test_shell_fish.nim # Форма и запуск fish-скрипта
+│   ├── test_shell_pwsh.nim # Форма и запуск PowerShell-скрипта
+│   ├── test_shell_nu.nim   # Форма и запуск Nushell-скрипта
 │   ├── test_output.nim     # root.out / root.err, printError (+ фикстура silent_app.nim)
 │   ├── test_deprecated.nim # Предупреждения устаревших команд и флагов
 │   ├── test_suggest.nim    # «did you mean» для команд и длинных флагов
@@ -683,11 +1089,15 @@ nimbra/
 
 | Файл | Ответственность |
 |------|-----------------|
-| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `arg_limits`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
-| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `subcommands`, `aliases`, `flagSet`. Completion не включает. |
-| `commands/complete.nim` | **Completion**: `Shell`, `completionScript`. Импорт `nimbra` или `nimbra/commands/complete`. `import nimbra/commands/command` не даёт `completionScript`. |
+| `nimbra.nim` | **Фасад**. Экспортирует `exceptions`, `stdconv`, `choices`, `arg_limits`, `completion_types`, `command`, `complete`, `suggest`, `definecmd`, `pathutils`. Единая публичная точка входа для пользователей. |
+| `choices.nim` | **Литералы и выбор**: `NameStyle`, `splitWords`, `renderName`, `Literal`, `literalType`, `Choice`, `toEnum`, `intoLiteral`. Проверки списков и отрендеренных имён на этапе компиляции; `argHint` и автоматические completion-значения. |
+| `commands/command.nim` | **Движок команд**: `Command` (ref object), `Parsed`, `newCommand`, `add`, `addFlag` (3 перегрузки: скаляр, `seq[T]`, `Option[T]`), `parse`, `changed` / `changedNames`, `execute`, `executeCode`, `executeAsync`, `tryExecute`, `tryExecuteAsync`, `executeOrQuit`, сеттеры хуков, `setValidArgs` / `setValidArgsFunction` / `setFlagCompletion`, `subcommands`, `aliases`, `flagSet`. Скриптов оболочек не включает. |
+| `commands/completion_types.nim` | **Значения completion**: `Completion`, `CompletionDirective` / `CompletionDirectives`, `CompletionResult`, `CompletionContext`, `CompletionFunc`, `completion`, `completionResult`, `validateDirectives`, `staticCompletions`, `autoCompletions`, `hasStaticCompletion`. |
+| `commands/completion_protocol.nim` | **Ядро `__complete`**: разбор контекста до текущего слова, источники позиционных и флаговых значений, нормализация директив, `completeForContext` и `runComplete`. Не вызывает `run` и хуки. |
+| `commands/complete.nim` | **Точки входа completion**: `Shell`, `completionScript`, `runCompletionCommand`, `handleReservedCommands`. Импорт `nimbra` или `nimbra/commands/complete`. `import nimbra/commands/command` не даёт `completionScript`. |
+| `commands/completion/` | **Генераторы оболочек**: `bash.nim`, `zsh.nim`, `fish.nim`, `pwsh.nim`, `nu.nim`. Каждый скрипт зовёт `<program> __complete`. |
 | `commands/suggest.nim` | **«did you mean»**: `levenshtein`, `suggest` (расстояние ≤ 2 или префикс длиной от 2, не больше 3, сначала более близкие), `suggestCanon` (алиас отображается в каноническое имя). |
-| `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования. |
+| `commands/flag.nim` | **Хранилище флагов**: объект `Flag`, `FlagSet` с `seq[Flag]` + индексные таблицы `byLong`/`byShort`, `add`/`checkAdd`/`findLong`/`findShort`, `persistentFlags` для наследования, хранение completion значений. |
 | `commands/arg_limits.nim` | **ArgLimit**: границы `min`/`max`, конструкторы (`noArgs`, `exact`, `atLeast`, `atMost`, `between`), валидатор `holds`. |
 | `exceptions.nim` | **Иерархия ошибок**: `CliError` (база), `ParsingFlagError` (флаг + raw + suggestions), `MissingFlagError` (флаг), `CliSettingError` (флаг), `UnknownCommandError` (word/command/available/suggestions), `ArgCountError` (got/min/max), конструкторы, форматтер `$`, `exitCode`, `printError`, `gracefulHandle`, `toCliError` для работы с Result. |
 | `stdconv.nim` | **Встроенные парсеры**: концепт `CliValue` (`fromString(typedesc[T], string)`), `argHint` для help, перегрузки `fromString` для `int`, `uint`, `float`, `char`, `string`, `bool`, перечисления, `IpAddress`. |
