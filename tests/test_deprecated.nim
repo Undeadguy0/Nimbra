@@ -90,9 +90,14 @@ suite "deprecated commands and flags":
     root.addFlag("keep", legacy)
     root.add newCommand("retired", deprecated = "use fresh")
     root.add newCommand("serve")
-    for shell in [shBash, shZsh, shFish, shNushell, shPwsh]:
-      let script = root.completionScript(shell)
-      check "serve" in script
-      check "--keep" in script
-      check "retired" notin script
-      check "--legacy" notin script
+    # Динамические скрипты не несут дерева; Nushell-`extern` показывает,
+    # что скрытые имена не попали в сигнатуры.
+    # Dynamic scripts carry no tree; the Nushell `extern` shows that
+    # deprecated names did not reach the signatures.
+    let nu = root.completionScript(shNushell)
+    check "serve" in nu
+    check "--keep" in nu
+    check "retired" notin nu
+    check "--legacy" notin nu
+    for shell in [shBash, shZsh, shFish, shPwsh]:
+      check root.completionScript(shell).len > 0
