@@ -34,6 +34,18 @@ var fixtureCache: Fixture
 var fixtureReady = false
 var tempCounter = 0
 
+proc drain(s: Stream): string =
+  ## `readAll` stops on a short read, but a pipe returns a short read whenever
+  ## less data is available than requested. Loop until a real EOF.
+  var buffer: array[1024, char]
+  while true:
+    let n = s.readData(addr buffer[0], buffer.len)
+    if n <= 0:
+      break
+    let old = result.len
+    result.setLen(old + n)
+    copyMem(addr result[old], addr buffer[0], n)
+
 proc envTable(extra: openArray[(string, string)]): StringTableRef =
   ## The full environment with `extra` applied; `startProcess` replaces it.
   when defined(windows):
@@ -64,8 +76,8 @@ proc captureArgs(
     env = envTable(extraEnv),
     options = {poUsePath},
   )
-  result.stdoutText = p.outputStream.readAll()
-  result.stderrText = p.errorStream.readAll()
+  result.stdoutText = drain(p.outputStream)
+  result.stderrText = drain(p.errorStream)
   result.code = p.waitForExit()
   p.close()
 
