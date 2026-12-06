@@ -182,7 +182,7 @@ macro literalType*(name: untyped, values: untyped): untyped =
       doAssert err.len == 0, err
     type `name` = Literal[`hidden`]
 
-proc `$`*[V: static seq[string]](x: Literal[V]): string =
+proc `$`*[T: Literal](x: T): string =
   ## Значение литерала как есть.
   ## The literal value as is.
   string(x)
