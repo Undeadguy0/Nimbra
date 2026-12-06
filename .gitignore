@@ -10,6 +10,10 @@ examples/*/src/*
 !examples/*/src/*.nim
 nimcache/
 
+# Данные примера notes / notes example data files
+/notes.json
+examples/notes/notes.json
+
 # Локальные ТЗ / local tech specs
 .techspec
 .techspec/
