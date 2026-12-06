@@ -16,6 +16,9 @@ requires "results"
 task test, "Run the test suite":
   exec "nim c -r --hints:off --nimcache:nimcache/tests -o:tests/all_tests tests/all_tests.nim"
 
+task docs, "Generate the API documentation":
+  exec "nim doc --project --index:on --hints:off --path:src --outdir:docs/api src/nimbra.nim"
+
 task examples, "Build the examples":
   let names = [
     "hello",

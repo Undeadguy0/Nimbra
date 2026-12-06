@@ -1,0 +1,44 @@
+name: Docs
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jiro4989/setup-nim-action@v2
+        with:
+          nim-version: "2.4.x"
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - run: nimble install -y --depsOnly
+      - run: nim doc --project --index:on --hints:off --path:src --outdir:_site src/nimbra.nim
+      - name: Add landing redirect
+        run: printf '<!doctype html><meta http-equiv="refresh" content="0; url=nimbra.html">\n' > _site/index.html
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
