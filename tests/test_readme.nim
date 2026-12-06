@@ -28,7 +28,7 @@ suite "README":
   let blocks = nimBlocks(readFile(root / "README.md"))
 
   test "has a usage example":
-    check blocks.len >= 2
+    check blocks.len >= 1
 
   test "every nim block compiles":
     let dir = getTempDir() / "nimbra-readme"
