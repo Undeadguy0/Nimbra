@@ -2,6 +2,7 @@ import std/paths
 import std/os
 import std/symlinks
 import exceptions
+import commands/completion_types
 
 type
   ## Parent dir exists, file/dir can be created
@@ -58,3 +59,21 @@ proc toPath*(p: PathWrap): Path =
 
 template `$`*(p: PathWrap): string =
   string(p)
+
+proc staticCompletionDirectives*(_: typedesc[DirPath]): CompletionDirectives =
+  ## Существующий каталог: только каталоги, без значений и расширений.
+  ## An existing directory: directories only, no values or extensions.
+  {cdFilterDirs}
+
+proc staticCompletionDirectives*(_: typedesc[FilePath]): CompletionDirectives =
+  ## Существующий файл: только файлы. / An existing file: files only.
+  {cdFilterFiles}
+
+proc staticCompletionDirectives*(_: typedesc[SymPath]): CompletionDirectives =
+  ## Симлинк — тоже файл для фильтра. / A symlink is a file for the filter.
+  {cdFilterFiles}
+
+proc staticCompletionDirectives*(_: typedesc[FreePath]): CompletionDirectives =
+  ## Путь ещё не существует: файловый fallback запрещён.
+  ## The path does not exist yet: the file fallback is forbidden.
+  {cdNoFileComp}
