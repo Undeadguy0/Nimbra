@@ -187,19 +187,29 @@ proc `$`*[T: Literal](x: T): string =
   ## The literal value as is.
   string(x)
 
-proc fromString*[V: static seq[string]](
-    T: typedesc[Literal[V]], s: string
-): Literal[V] =
+proc literalValues*[V: static seq[string]](
+    _: typedesc[Literal[V]]
+): seq[string] =
+  ## Static list of a literal type.
+  ## Статический список литерального типа.
+  V
+
+proc fromString*[T: Literal](_: typedesc[T], s: string): T =
   ## Допустимое значение возвращается, недопустимое кидает `ValueError`
   ## (парсер превращает его в `ParsingFlagError`). Список проверяется здесь же.
   ## A valid value is returned; an invalid one raises `ValueError` (the parser
   ## turns it into `ParsingFlagError`). The list is validated here too.
+  ##
+  ## `T`, not `Literal[V]`, keeps Nim 2.2 from crashing while resolving the
+  ## `mixin fromString` call in `addFlag` for unrelated flag types.
+  ## `T`, а не `Literal[V]`, не даёт Nim 2.2 упасть при разрешении
+  ## `mixin fromString` в `addFlag` для посторонних типов флагов.
   static:
-    let err = literalError(V)
+    let err = literalError(literalValues(T))
     doAssert err.len == 0, err
-  if s notin V:
+  if s notin literalValues(T):
     raise newException(ValueError, "invalid literal value: " & s)
-  Literal[V](s)
+  T(s)
 
 proc argHint*[V: static seq[string]](_: typedesc[Literal[V]]): string =
   ## Подсказка help: значения через `|`.

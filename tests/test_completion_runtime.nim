@@ -10,6 +10,8 @@ import std/json
 import std/os
 import std/osproc
 import std/sequtils
+import std/streams
+import std/strtabs
 import std/strutils
 import std/tempfiles
 import std/unittest
@@ -32,20 +34,54 @@ var fixtureCache: Fixture
 var fixtureReady = false
 var tempCounter = 0
 
+proc envTable(extra: openArray[(string, string)]): StringTableRef =
+  ## The full environment with `extra` applied; `startProcess` replaces it.
+  when defined(windows):
+    result = newStringTable(modeCaseInsensitive)
+  else:
+    result = newStringTable(modeCaseSensitive)
+  for key, value in envPairs():
+    result[key] = value
+  for (key, value) in extra:
+    result[key] = value
+
+proc captureArgs(
+    exe: string,
+    args: openArray[string],
+    workDir = "",
+    extraEnv: openArray[(string, string)] = [],
+): Capture =
+  ## Runs `exe` with an argument vector, no shell involved. This keeps the
+  ## harness working on Windows, where `cd ... && ...` and redirection are not
+  ## understood by the process launcher.
+  var argv = newSeq[string](args.len)
+  for i, arg in args:
+    argv[i] = arg
+  var p = startProcess(
+    exe,
+    workingDir = workDir,
+    args = argv,
+    env = envTable(extraEnv),
+    options = {poUsePath},
+  )
+  result.stdoutText = p.outputStream.readAll()
+  result.stderrText = p.errorStream.readAll()
+  result.code = p.waitForExit()
+  p.close()
+
 proc shellUsable(name: string): bool =
   ## `findExe` may return a launcher that does not work.
   if findExe(name).len == 0:
     return false
   let probe =
     case name
-    of "bash": "bash --noprofile --norc -c " & quoteShell("exit 0")
-    of "zsh": "zsh -f -c " & quoteShell("exit 0")
-    of "fish": "fish --no-config -c " & quoteShell("exit 0")
-    of "pwsh": "pwsh -NoProfile -Command " & quoteShell("exit 0")
-    of "nu": "nu -c " & quoteShell("exit 0")
+    of "bash": @["--noprofile", "--norc", "-c", "exit 0"]
+    of "zsh": @["-f", "-c", "exit 0"]
+    of "fish": @["--no-config", "-c", "exit 0"]
+    of "pwsh": @["-NoProfile", "-Command", "exit 0"]
+    of "nu": @["-c", "exit 0"]
     else: return false
-  let (_, code) = execCmdEx(probe)
-  code == 0
+  captureArgs(name, probe).code == 0
 
 proc tempPath(tag: string): string =
   inc tempCounter
@@ -97,13 +133,12 @@ proc runDemo(
     marker = "",
     bin = "",
 ): Capture =
-  var command = quoteShell(if bin.len > 0: bin else: fx.demo)
-  for arg in args:
-    command.add " " & quoteShell(arg)
   var extra: seq[(string, string)]
   if marker.len > 0:
     extra.add ("DEMO_MARKER", marker)
-  runShell(command, workDir = workDir, extraEnv = extra)
+  captureArgs(
+    if bin.len > 0: bin else: fx.demo, args, workDir = workDir, extraEnv = extra
+  )
 
 proc fixture(): Fixture =
   if fixtureReady:
@@ -122,16 +157,19 @@ proc fixture(): Fixture =
   result.demo2 = result.binDir / "demo2"
   let source = projectRoot / "tests" / "completion_demo_app.nim"
   let nim = getCurrentCompilerExe()
-  for (target, extraFlag, cache) in [
-    (result.demo, "", result.dir / "cache-demo"),
-    (result.demo2, " -d:withUserCompletion", result.dir / "cache-demo2"),
+  for (target, extraFlags, cache) in [
+    (result.demo, newSeq[string](), result.dir / "cache-demo"),
+    (result.demo2, @["-d:withUserCompletion"], result.dir / "cache-demo2"),
   ]:
-    let command = "cd " & quoteShell(projectRoot) & " && " & quoteShell(nim) &
-      " c --hints:off" & extraFlag & " --nimcache:" & quoteShell(cache) &
-      " -o:" & quoteShell(target) & " " & quoteShell(source)
-    let (output, code) = execCmdEx(command)
-    if code != 0:
-      echo output
+    var args = @["c", "--hints:off"]
+    args.add extraFlags
+    args.add "--nimcache:" & cache
+    args.add "-o:" & target
+    args.add source
+    let capture = captureArgs(nim, args, workDir = projectRoot)
+    if capture.code != 0:
+      echo capture.stdoutText
+      echo capture.stderrText
       raise newException(IOError, "could not build the completion fixture")
   fixtureCache = result
   fixtureReady = true
@@ -144,7 +182,7 @@ proc freshMarker(fx: Fixture): string =
     removeFile(result)
 
 proc shellPath(fx: Fixture): string =
-  fx.binDir & ":" & getEnv("PATH")
+  fx.binDir & $PathSep & getEnv("PATH")
 
 # ---------------------------------------------------------------- bash ----
 
@@ -319,8 +357,9 @@ proc pwshComplete(fx: Fixture, line: string): seq[tuple[text, tooltip: string]] 
   let probe = "& { . " & quotePs(script) & "; $line = " & quotePs(line) &
     "; $r = TabExpansion2 -inputScript $line -cursorColumn $line.Length; " &
     "$r.CompletionMatches | ForEach-Object { \"$($_.CompletionText)`t$($_.ToolTip)\" } }"
-  let capture = runShell(
-    "pwsh -NoProfile -Command " & quoteShell(probe),
+  let capture = captureArgs(
+    "pwsh",
+    @["-NoProfile", "-Command", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -705,7 +744,9 @@ suite "completion runtime: pwsh":
     else:
       let fx = fixture()
       let matches = pwshComplete(fx, "demo serve --config al")
-      check "alpha.rs" in matches.mapIt(it.text)
+      # `CompleteFilename` may keep a `./` prefix, and Windows uses `.\`.
+      let texts = matches.mapIt(it.text.replace('\\', '/'))
+      check texts.anyIt(it == "alpha.rs" or it == "./alpha.rs")
 
 suite "completion runtime: nu":
   test "commandline complete returns value/description records":

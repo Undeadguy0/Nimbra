@@ -14,6 +14,25 @@ proc bashUsable(): bool =
   let (_, code) = execCmdEx("bash --noprofile --norc -c " & quoteShell("exit 0"))
   code == 0
 
+proc bashVersion(): tuple[major, minor: int] =
+  ## macOS ships bash 3.2; `compopt -o nosort` needs bash 4.4+.
+  let (output, code) = execCmdEx(
+    "bash --noprofile --norc -c " &
+      quoteShell("printf '%s %s' \"${BASH_VERSINFO[0]}\" \"${BASH_VERSINFO[1]}\"")
+  )
+  if code == 0:
+    let parts = output.strip.splitWhitespace
+    if parts.len == 2:
+      try:
+        return (parseInt(parts[0]), parseInt(parts[1]))
+      except ValueError:
+        discard
+  (0, 0)
+
+proc bashSupportsNosort(): bool =
+  let (major, minor) = bashVersion()
+  major > 4 or (major == 4 and minor >= 4)
+
 proc outputLines(output: string): seq[string] =
   if output.strip(chars = {'\r', '\n'}).len == 0:
     return @[]
@@ -177,7 +196,10 @@ printf ':nofile,nospace,keeporder\n'
       let (reply, opts) = runBashCompletion(script, tmpDir, "app ")
       check reply == @["foo\\ bar", ":colon_val"]
       check "-o nospace" in opts
-      check "-o nosort" in opts
+      if bashSupportsNosort():
+        check "-o nosort" in opts
+      else:
+        check "-o nosort" notin opts
 
   test "mock __complete: dirs, files, ext, and default fallback directives":
     if not bashUsable():
