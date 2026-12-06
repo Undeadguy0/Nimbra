@@ -1,6 +1,7 @@
 import exceptions
 import stdconv
 import commands/arg_limits
+import commands/completion_types
 import commands/command
 import commands/complete
 import commands/suggest
@@ -10,6 +11,7 @@ import pathutils
 export exceptions
 export stdconv
 export arg_limits
+export completion_types
 export command
 export complete
 export suggest
