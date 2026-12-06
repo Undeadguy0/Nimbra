@@ -21,9 +21,6 @@ literalType DemoEnv, @["dev", "stage", "prod"]
 # Nim 2.4.2 loses the generic `fromString` for `Literal` when another module
 # instantiated `Literal` first. A local concrete overload keeps the fixture
 # compilable inside the combined test binary without changing the library.
-# Nim 2.4.2 loses the generic `fromString` for `Literal` when another module
-# instantiated `Literal` first. A local concrete overload keeps the fixture
-# compilable inside the combined test binary without changing the library.
 proc fromString(_: typedesc[DemoEnv], raw: string): DemoEnv =
   if raw notin ["dev", "stage", "prod"]:
     raise newException(ValueError, "invalid literal value: " & raw)

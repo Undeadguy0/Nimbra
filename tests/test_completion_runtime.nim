@@ -212,6 +212,16 @@ compadd() {
     esac
   done
   vals=("$@")
+  # zsh itself matches candidates against the current word; the stub must
+  # emulate that so a prefix like `--env=de` keeps only `--env=dev`.
+  local cw="${words[CURRENT]-}"
+  if [[ -n "$cw" ]]; then
+    local -a kept
+    for v in "${vals[@]}"; do
+      [[ "$v" == "$cw"* ]] && kept+=("$v")
+    done
+    vals=("${kept[@]}")
+  fi
   local -a ds
   if (( have_d )); then ds=("${(@P)descs_name}"); fi
   print -r -- "COMPADD|group=${group}|nospace=${has_nospace}|descs=${have_d}"
@@ -625,14 +635,17 @@ suite "completion runtime: zsh":
       check reply.compadds.len == 1
       check "nospace=1" in reply.compadds[0]
 
-  test "--flag= is a full token without a file fallback":
+  test "--flag= keeps the prefix and skips the file fallback":
     if not shellUsable("zsh"):
       skip()
     else:
       let fx = fixture()
+      # zsh itself filters `compadd` entries against the current word; the
+      # script must only add the prefix and refuse the file fallback.
       let reply = zshReply(fx, "demo deploy --env=de", "3")
-      check reply.values == @["--env=dev"]
-      check reply.descriptions == @["development"]
+      check reply.values == @["--env=dev", "--env=stage", "--env=prod"]
+      check reply.descriptions ==
+        @["development", "staging", "production"]
       check reply.files.len == 0
 
   test "_files, _files -/, and _files -g follow the directives":
