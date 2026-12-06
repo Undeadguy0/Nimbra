@@ -212,16 +212,6 @@ compadd() {
     esac
   done
   vals=("$@")
-  # zsh itself matches candidates against the current word; the stub must
-  # emulate that so a prefix like `--env=de` keeps only `--env=dev`.
-  local cw="${words[CURRENT]-}"
-  if [[ -n "$cw" ]]; then
-    local -a kept
-    for v in "${vals[@]}"; do
-      [[ "$v" == "$cw"* ]] && kept+=("$v")
-    done
-    vals=("${kept[@]}")
-  fi
   local -a ds
   if (( have_d )); then ds=("${(@P)descs_name}"); fi
   print -r -- "COMPADD|group=${group}|nospace=${has_nospace}|descs=${have_d}"
