@@ -51,7 +51,6 @@ when isMainModule:
 ```
 
 ```sh
-nimble install nimbra
 nim c app.nim
 ./app --loud Ann
 HELLO, ANN

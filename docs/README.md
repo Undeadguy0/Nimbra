@@ -7,6 +7,8 @@ a POSIX-style flag parser, lifecycle hooks, shell completion, and two ways to
 declare a command: explicitly with `newCommand`, or declaratively with the
 `defineCommand` macro.
 
+Русская версия: [docs/ru](ru/README.md).
+
 ## Start here
 
 - [Getting started](getting-started.md) — install the package, build the first
