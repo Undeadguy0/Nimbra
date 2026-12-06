@@ -230,6 +230,18 @@ proc baseContext(root: Command, words: seq[string], state: WalkState): Completio
     afterDoubleDash: state.afterDoubleDash,
   )
 
+proc addCandidate(
+    items: var seq[Completion], seen: var seq[string], value, description: string
+) =
+  ## Пустое значение и повтор по `value` не добавляются. Первое вхождение
+  ## побеждает, поэтому описание тоже первое.
+  ## Empty values and repeats by `value` are skipped. The first occurrence
+  ## wins, so its description does too.
+  if value.len == 0 or value in seen:
+    return
+  seen.add value
+  items.add completion(value, description)
+
 proc flagNameCandidates(root: Command, cmd: Command, virtual: bool): CompletionResult =
   ## Имена флагов без `--flag=`. Скрытые и устаревшие не предлагаются.
   ## Flag names without `--flag=`. Hidden and deprecated ones are omitted.
@@ -241,46 +253,35 @@ proc flagNameCandidates(root: Command, cmd: Command, virtual: bool): CompletionR
     ]
     return
   var seen: seq[string]
-  proc addCandidate(value, description: string) =
-    if value.len == 0 or value in seen:
-      return
-    seen.add value
-    result.items.add completion(value, description)
 
   let flags = cmd.flagSet.all
   for f in flags:
     if f.hidden or f.deprecated.len > 0:
       continue
-    addCandidate("--" & f.name, f.help)
+    addCandidate(result.items, seen, "--" & f.name, f.help)
     for a in f.aliases:
-      addCandidate("--" & a, f.help)
+      addCandidate(result.items, seen, "--" & a, f.help)
     if f.short.isSome:
-      addCandidate("-" & $f.short.get, f.help)
+      addCandidate(result.items, seen, "-" & $f.short.get, f.help)
 
   if not hasLong(flags, "help"):
-    addCandidate("--help", autoHelpDescription)
+    addCandidate(result.items, seen, "--help", autoHelpDescription)
   if not hasShort(flags, 'h'):
-    addCandidate("-h", autoHelpDescription)
+    addCandidate(result.items, seen, "-h", autoHelpDescription)
   if cmd == root and root.version.len > 0:
     if not hasLong(flags, "version"):
-      addCandidate("--version", autoVersionDescription)
+      addCandidate(result.items, seen, "--version", autoVersionDescription)
     if not hasShort(flags, 'V'):
-      addCandidate("-V", autoVersionDescription)
+      addCandidate(result.items, seen, "-V", autoVersionDescription)
 
 proc addVisibleChildren(cmd: Command, items: var seq[Completion]) =
   var seen: seq[string]
-  proc addCandidate(value, description: string) =
-    if value.len == 0 or value in seen:
-      return
-    seen.add value
-    items.add completion(value, description)
-
   for child in cmd.subcommands:
     if child.hidden or child.deprecated.len > 0:
       continue
-    addCandidate(child.name, firstLine(child.help))
+    addCandidate(items, seen, child.name, firstLine(child.help))
     for a in child.aliases:
-      addCandidate(a, firstLine(child.help))
+      addCandidate(items, seen, a, firstLine(child.help))
 
 proc mergeExtensions(target: var seq[string], extra: seq[string]) =
   for ext in extra:
