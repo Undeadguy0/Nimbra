@@ -30,6 +30,7 @@ function global:app {
         'dirs' { ':dirs' }
         'ext' { ':ext=rs,ts' }
         'colon' { ":colon`tlooks like directive"; "foo bar`tspace value"; ':' }
+        'meta' { "tag[1]value`twildcard chars"; "price`$5`tdollar sign"; "a;b`tsemicolon"; ':nofile' }
     }
 }
 """
@@ -122,7 +123,8 @@ suite "pwsh completion script generator":
     check "Extent.Text" in script
     check "CompleteFilename" in script
     check "PSIsContainer" in script
-    check "-like \"$wordToComplete*\"" in script
+    check "StartsWith($wordToComplete, [System.StringComparison]::OrdinalIgnoreCase)" in script
+    check "$value.Replace(\"'\", \"''\")" in script
     check "_app_completion" in script
 
   test "the function name is sanitized and the command is quoted":
@@ -199,9 +201,29 @@ suite "pwsh dynamic completion":
       skip()
     else:
       let matches = runCompletion("colon", "app deploy ")
-      check textOf(matches) == @[":colon", "foo bar"]
+      check textOf(matches) == @[":colon", "'foo bar'"]
       check matches[0].tip == "looks like directive"
       check matches[1].tip == "space value"
+
+  test "literal prefix matching and quoting for unsafe values":
+    if not pwshUsable():
+      echo "SKIP: pwsh is not available"
+      skip()
+    else:
+      let bracket = runCompletion("meta", "app tag[1]")
+      check bracket.len == 1
+      check bracket[0].text == "'tag[1]value'"
+      check bracket[0].tip == "wildcard chars"
+
+      let dollar = runCompletion("meta", "app price")
+      check dollar.len == 1
+      check dollar[0].text == "'price$5'"
+      check dollar[0].tip == "dollar sign"
+
+      let semi = runCompletion("meta", "app a;")
+      check semi.len == 1
+      check semi[0].text == "'a;b'"
+      check semi[0].tip == "semicolon"
 
   test "file fallback, dirs, files, ext, nofile, and error":
     if not pwshUsable():

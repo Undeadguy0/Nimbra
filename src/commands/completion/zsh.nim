@@ -3,6 +3,8 @@
 ## Dynamic zsh completion through `<program> __complete`.
 ## The script knows no command tree: it asks the program itself.
 
+import std/strutils
+
 proc zshFnName(rootName: string): string =
   ## `rootName`, где всё, кроме `[A-Za-z0-9_]`, заменено на `_`.
   ## Everything outside `[A-Za-z0-9_]` becomes `_`.
@@ -14,12 +16,25 @@ proc zshFnName(rootName: string): string =
       name.add '_'
   "_" & name & "_completion"
 
+proc quoteZsh(s: string): string =
+  ## Одинарные кавычки zsh: `'` экранируется как `'\''`.
+  ## Zsh single-quoting: `'` is escaped as `'\''`.
+  "'" & s.replace("'", "'\\''") & "'"
+
 proc zshScript*(rootName: string): string =
   ## Самодостаточный zsh-скрипт: регистрация и функция `_<name>_completion`.
   ## A self-contained zsh script: registration plus `_<name>_completion`.
   let fn = zshFnName(rootName)
-  result = "#compdef " & rootName & "\n"
-  result.add "compdef " & fn & " " & rootName & "\n"
+  var simpleName = true
+  for ch in rootName:
+    if ch in Whitespace or ch == '\'' or ch == '"':
+      simpleName = false
+      break
+  if simpleName:
+    result = "#compdef " & rootName & "\n"
+  else:
+    result = "# zsh completion (name is quoted in compdef below)\n"
+  result.add "compdef " & fn & " " & quoteZsh(rootName) & "\n"
   result.add "\n"
   result.add fn & "() {\n"
   result.add "  local -a lines values descs exts\n"

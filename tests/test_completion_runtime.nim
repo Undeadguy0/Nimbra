@@ -118,25 +118,12 @@ proc protocolDirective(output: string): string =
     result = lines[^1]
 
 proc runShell(
-    command: string,
+    exe: string,
+    args: seq[string],
     workDir = "",
     extraEnv: seq[(string, string)] = @[],
 ): Capture =
-  let outPath = tempPath("out")
-  let errPath = tempPath("err")
-  var prefix = ""
-  if workDir.len > 0:
-    prefix.add "cd " & quoteShell(workDir) & " && "
-  for (key, value) in extraEnv:
-    prefix.add key & "=" & quoteShell(value) & " "
-  let full = prefix & command & " >" & quoteShell(outPath) & " 2>" &
-    quoteShell(errPath)
-  let (_, code) = execCmdEx(full)
-  result.code = code
-  result.stdoutText = readFile(outPath)
-  result.stderrText = readFile(errPath)
-  removeFile(outPath)
-  removeFile(errPath)
+  captureArgs(exe, args, workDir = workDir, extraEnv = extraEnv)
 
 proc runDemo(
     fx: Fixture,
@@ -223,7 +210,8 @@ proc bashReply(
   probe.add "for r in \"${COMPREPLY[@]}\"; do printf 'R:%s\\n' \"$r\"; done\n"
   probe.add "for o in \"${_MOCK_COMPOPTS[@]}\"; do printf 'O:%s\\n' \"$o\"; done\n"
   let capture = runShell(
-    "bash --noprofile --norc -c " & quoteShell(probe),
+    "bash",
+    @["--noprofile", "--norc", "-c", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -274,7 +262,8 @@ compadd() {
 source """ & quoteShell(script) & "\nwords=(" & words & ")\nCURRENT=" & current &
     "\n_demo_completion\n"
   let capture = runShell(
-    "zsh -f -c " & quoteShell(probe),
+    "zsh",
+    @["-f", "-c", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -302,7 +291,8 @@ proc fishReply(fx: Fixture, cmdline: string): seq[string] =
   let probe = "source " & quoteShell(script) & "\ncomplete -C " &
     quoteShell(cmdline) & "\n"
   let capture = runShell(
-    "fish --no-config -c " & quoteShell(probe),
+    "fish",
+    @["--no-config", "-c", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -323,7 +313,8 @@ proc nuComplete(fx: Fixture, line: string): JsonNode =
   let probe = "source " & quoteShell(script) & "; " & quoteShell(line) &
     " | commandline complete --detailed | to json"
   let capture = runShell(
-    "nu -c " & quoteShell(probe),
+    "nu",
+    @["-c", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -338,7 +329,8 @@ proc nuPlace(fx: Fixture, line: string): seq[string] =
   let probe = "source " & quoteShell(script) & "; " & quoteShell(line) &
     " | commandline complete --input | get place.command | to json"
   let capture = runShell(
-    "nu -c " & quoteShell(probe),
+    "nu",
+    @["-c", probe],
     workDir = fx.workDir,
     extraEnv = @[("PATH", shellPath(fx))],
   )
@@ -607,7 +599,9 @@ suite "completion runtime: bash":
       skip()
     else:
       let fx = fixture()
-      check bashReply(fx, "demo deploy --env=de").values == @["--env=dev"]
+      # Default COMP_WORDBREAKS contains '=', so readline replaces only the
+      # suffix after '=' and the reply is the bare value.
+      check bashReply(fx, "demo deploy --env=de").values == @["dev"]
       check bashReply(fx, "demo checkout fea").values == @["feature/login"]
 
   test "double dash and long flag prefixes":

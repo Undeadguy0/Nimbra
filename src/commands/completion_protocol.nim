@@ -179,12 +179,17 @@ proc walkPrefix(
         result.path.add "completion"
         inc i
         continue
-      let child = findChild(result.cmd, tok)
-      if child.isSome:
-        result.cmd = child.get
-        result.path.add child.get.name
-        inc i
-        continue
+      # Внутри виртуальной `completion` токены — позиционные (имя оболочки и т.п.),
+      # а не реальные подкоманды корня.
+      # Inside the virtual `completion`, tokens are positional (shell name etc.),
+      # not real root subcommands.
+      if not result.virtualCompletion:
+        let child = findChild(result.cmd, tok)
+        if child.isSome:
+          result.cmd = child.get
+          result.path.add child.get.name
+          inc i
+          continue
       blocked = true
     result.args.add tok
     inc i
@@ -308,10 +313,10 @@ proc positionalCandidates(
       ]
     return
 
+  var offersChildren = false
   if ctx.args.len == 0 and not ctx.afterDoubleDash:
     addVisibleChildren(cmd, result.items)
-    if result.items.len > 0:
-      result.directives.incl cdNoFileComp
+    offersChildren = result.items.len > 0
 
   if cmd.validArgsFunction != nil:
     try:
@@ -319,6 +324,11 @@ proc positionalCandidates(
       result.items.add sub.items
       result.directives = result.directives + sub.directives
       mergeExtensions(result.fileExts, sub.fileExts)
+      if sub.diagnostic.len > 0:
+        if result.diagnostic.len == 0:
+          result.diagnostic = sub.diagnostic
+        else:
+          result.diagnostic.add "; " & sub.diagnostic
     except CatchableError as e:
       let msg = e.msg
       return CompletionResult(
@@ -333,6 +343,14 @@ proc positionalCandidates(
     result.items.add cmd.validArgs
     result.directives = result.directives + cmd.validArgsDirectives
     mergeExtensions(result.fileExts, cmd.validArgsFileExts)
+
+  # Дети не оставляют файловый fallback, но явный файловый/каталожный фильтр
+  # (например, команда принимает и подкоманды, и путь) должен победить.
+  # Children suppress file fallback, but an explicit file/dir filter (e.g. a
+  # command accepts both subcommands and a path) must win.
+  if offersChildren and
+      (result.directives * {cdFilterDirs, cdFilterFiles, cdFilterFileExt}).len == 0:
+    result.directives.incl cdNoFileComp
 
 proc valueCandidates(
     cmd: Command,

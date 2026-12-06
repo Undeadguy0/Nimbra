@@ -14,6 +14,7 @@
 ## `fromString`, `argHint`, and `staticCompletions`.
 
 import std/macros
+import std/options
 import std/strutils
 import ./commands/completion_types
 
@@ -67,11 +68,14 @@ func capitalizeWord(s: string): string =
   result[0] = toUpperAscii(result[0])
 
 func splitWords*(s: string): seq[string] =
-  ## Режет имя на слова: разделители `_`, `-`, пробел, точка; границы `aB` и
-  ## `ABc`. Цифры остаются с предыдущим словом, пустые сегменты отбрасываются.
-  ## Splits a name into words: `_`, `-`, space, and dot are separators; `aB` and
-  ## `ABc` are boundaries. Digits stay with the previous word and empty segments
-  ## are dropped.
+  ## Режет имя на слова: разделители `_`, `-`, пробел, точка; граница после
+  ## строчной/цифры перед заглавной или после аббревиатуры из двух и более букв
+  ## перед заглавной, за которой идёт строчная. Цифры остаются с предыдущим словом,
+  ## пустые сегменты отбрасываются.
+  ## Splits a name into words: `_`, `-`, space, and dot are separators; a boundary
+  ## is inserted after a lowercase/digit before an uppercase, or after an acronym
+  ## of two or more letters before an uppercase followed by lowercase. Digits stay
+  ## with the previous word and empty segments are dropped.
   var cur = ""
   for i, ch in s:
     if ch in NameSeparators:
@@ -135,7 +139,7 @@ func renderName*(s: string, style: NameStyle): string =
       parts.add word.toUpperAscii()
     parts.join("_")
 
-func literalError(values: seq[string]): string =
+func literalError*(values: seq[string]): string =
   ## Первая проблема в статическом списке литералов или пустая строка.
   ## The first problem in a literal value list, or an empty string.
   if values.len == 0:
@@ -193,6 +197,33 @@ proc literalValues*[V: static seq[string]](
   ## Static list of a literal type.
   ## Статический список литерального типа.
   V
+
+func literalProblem*[V: static seq[string]](_: typedesc[Literal[V]]): string =
+  ## Проблема статического списка литерала или пустая строка.
+  ## The literal list problem, or an empty string.
+  literalError(V)
+
+func literalProblem*[T](_: typedesc[Option[T]]): string =
+  ## Проблема вложенного литерала в `Option`.
+  ## Nested literal problem inside `Option`.
+  mixin literalProblem
+  when compiles(literalProblem(T)):
+    literalProblem(T)
+  else:
+    ""
+
+func literalProblem*[T](_: typedesc[seq[T]]): string =
+  ## Проблема вложенного литерала в `seq`.
+  ## Nested literal problem inside `seq`.
+  mixin literalProblem
+  when compiles(literalProblem(T)):
+    literalProblem(T)
+  else:
+    ""
+
+func literalProblem*[T](_: typedesc[T]): string =
+  ## У типа нет проблем литерала. / The type has no literal problem.
+  ""
 
 proc fromString*[T: Literal](_: typedesc[T], s: string): T =
   ## Допустимое значение возвращается, недопустимое кидает `ValueError`

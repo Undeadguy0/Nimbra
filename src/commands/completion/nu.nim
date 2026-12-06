@@ -41,9 +41,17 @@ proc quoteNu(s: string): string =
   result.add '"'
 
 const nuCompleter = r"""def @COMPLETER@ [place: record] {
-  let argv = ($place.command | first | split row " ")
-  let prog = ($argv | first)
-  let words = (($argv | skip 1) | append ($place.command | skip 1))
+  let first = ($place.command | first)
+  let rest = ($place.command | skip 1)
+  let prog = @ROOT@
+  let words = if $first == $prog {
+    $rest
+  } else if ($first | str starts-with ($prog + " ")) {
+    let sub = ($first | str substring (($prog | str length) + 1)..)
+    if ($sub | is-empty) { $rest } else { ($sub | split words) ++ $rest }
+  } else {
+    $rest
+  }
   let out = (^$prog __complete ...$words | lines)
   if ($out | is-empty) { return [] }
   let directives = ($out | last)
@@ -86,7 +94,7 @@ const nuCompleter = r"""def @COMPLETER@ [place: record] {
       } else {
         let trailing = ($cur | str ends-with "/")
         let parent = (if $trailing {
-          $cur | str substring 0..(-2)
+          if ($cur | str length) > 1 { $cur | str substring 0..(-2) } else { $cur }
         } else if ($cur | str contains "/") {
           $cur | path dirname
         } else {
@@ -100,8 +108,7 @@ const nuCompleter = r"""def @COMPLETER@ [place: record] {
           let name = ($e.name | path basename)
           let matches = ($base | is-empty) or ($name | str starts-with $base)
           let is_dir = ($e.type == "dir")
-          let extension = ($name | path parse | get extension | default "")
-          let ext_ok = (($extensions | length) == 0) or ($extension in $extensions)
+          let ext_ok = (($extensions | length) == 0) or ($extensions | any {|ext| $name | str ends-with ("." + $ext) })
           $matches and (if $want_dirs { $is_dir } else { $is_dir or $ext_ok })
         } | each {|e|
           let name = ($e.name | path basename)
@@ -150,7 +157,7 @@ proc nuScript*(rootName: string, externs: seq[NuExtern]): string =
   ## Generate a Nushell script: the `nu-complete-<sanitized>` completer and one
   ## `export extern` per path. Root and paths are escaped as Nu strings.
   let completer = "nu-complete-" & sanitizeName(rootName)
-  result = nuCompleter.replace("@COMPLETER@", completer)
+  result = nuCompleter.replace("@COMPLETER@", completer).replace("@ROOT@", quoteNu(rootName))
   for i, e in externs:
     if i > 0:
       result.add "\n"

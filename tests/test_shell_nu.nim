@@ -21,6 +21,7 @@ case "$MOCK_MODE" in
   dirs) printf ':dirs\n' ;;
   files) printf ':files\n' ;;
   ext) printf ':ext=rs\n' ;;
+  targz) printf ':ext=tar.gz\n' ;;
   error) printf ':error\n' ;;
   mixed) printf 'key:value\tdesc:colon\nfoo bar\twith space\n:nofile\n' ;;
   nofile) printf ':nofile\n' ;;
@@ -42,6 +43,13 @@ proc nuUsable(): bool =
     return false
   let (_, code) = execCmdEx("nu --version")
   code == 0
+
+proc nuRuntimeUsable(): bool =
+  ## Runtime-тесты опираются на POSIX-шаблон (`cd`, `PATH=...`, sh-mock),
+  ## поэтому на Windows с nu они дают ложный провал ещё до запуска nu.
+  ## Runtime tests rely on a POSIX harness (`cd`, `PATH=...`, sh mock),
+  ## so on Windows with nu installed they would fail before nu runs.
+  not defined(windows) and nuUsable()
 
 proc writeExecutable(path, content: string) =
   writeFile(path, content)
@@ -95,6 +103,7 @@ suite "nushell completion script generator":
     writeExecutable(tmp / "bin" / "app", mockApp)
     writeFile(tmp / "alpha.txt", "")
     writeFile(tmp / "beta.rs", "")
+    writeFile(tmp / "archive.tar.gz", "")
     createDir(tmp / "subdir")
     let scriptPath = tmp / "completion.nu"
     writeFile(scriptPath, nuScript("app", runtimeExterns))
@@ -126,6 +135,11 @@ suite "nushell completion script generator":
     check "--config: string@\"nu-complete-app\"" in script
     check "--port(-p): string@\"nu-complete-app\"" in script
 
+  test "the generated script uses $place.command words without split row":
+    let script = nuScript("app", runtimeExterns)
+    check "($place.command | first)" in script
+    check "split row \" \"" notin script
+
   test "the completer name is sanitized":
     check "def nu-complete-my_app [place: record]" in nuScript("my-app", @[])
     check "def nu-complete-a_b [place: record]" in nuScript("a b", @[])
@@ -148,7 +162,7 @@ suite "nushell completion script generator":
       check code == 0
 
   test "values and descriptions reach the menu":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let items = runNu(tmp, scriptPath, "values", "app deploy --env de")
@@ -156,7 +170,7 @@ suite "nushell completion script generator":
       check completionDescriptions(items) == @["development"]
 
   test "place.command includes the current word and __complete gets the path":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let place = runNuPlace(tmp, scriptPath, "app deploy --env de")
@@ -169,7 +183,7 @@ suite "nushell completion script generator":
       check args == @["__complete", "deploy", "--env", "de"]
 
   test "the directive line is not offered as a value":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let items = runNu(tmp, scriptPath, "values", "app ")
@@ -178,7 +192,7 @@ suite "nushell completion script generator":
       check ":nofile" notin completionValues(items)
 
   test "an empty list falls back to files unless nofile is set":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let fallback = runNu(tmp, scriptPath, "empty", "app al")
@@ -188,7 +202,7 @@ suite "nushell completion script generator":
       check "alpha.txt" notin completionValues(nofile)
 
   test "dirs, files and ext choose a file fallback":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let dirs = runNu(tmp, scriptPath, "dirs", "app su")
@@ -201,15 +215,34 @@ suite "nushell completion script generator":
       check "beta.rs" in completionValues(ext)
       check "alpha.txt" notin completionValues(ext)
 
+  test "ext=tar.gz matches the full filename suffix":
+    if not nuRuntimeUsable():
+      skip()
+    else:
+      let items = runNu(tmp, scriptPath, "targz", "app ar")
+      let values = completionValues(items)
+      check "archive.tar.gz" in values
+      check "alpha.txt" notin values
+
+  test "root path fallback keeps / as the parent":
+    if not nuRuntimeUsable():
+      skip()
+    else:
+      let items = runNu(tmp, scriptPath, "empty", "app /")
+      let values = completionValues(items)
+      check values.len > 0
+      for value in values:
+        check value.startsWith("/")
+
   test "error returns no values and no files":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let items = runNu(tmp, scriptPath, "error", "app al")
       check completionValues(items).len == 0
 
   test "values with colons and spaces survive parsing":
-    if not nuUsable():
+    if not nuRuntimeUsable():
       skip()
     else:
       let items = runNu(tmp, scriptPath, "mixed", "app ")

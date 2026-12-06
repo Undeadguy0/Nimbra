@@ -22,10 +22,14 @@ jobs:
       - name: Reject tracked tech specs
         shell: bash
         run: |
-          tracked="$(git ls-files | grep -E '(^|/)[^/]*\.techspec$' || true)"
-          if [ -n "$tracked" ]; then
+          found=0
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.techspec) echo "$path" >&2; found=1 ;;
+            esac
+          done < <(git ls-files -z)
+          if [ "$found" -ne 0 ]; then
             echo "Tracked *.techspec files are not allowed:" >&2
-            echo "$tracked" >&2
             exit 1
           fi
 

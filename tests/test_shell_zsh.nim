@@ -37,6 +37,11 @@ proc shellUsable(name: string): bool =
   let (_, code) = execCmdEx(name & " -f -c " & quoteShell("exit 0"))
   code == 0
 
+proc zshRuntimeUsable(): bool =
+  ## POSIX-харнес runZsh использует `PATH=... MOCK_MODE=... zsh ...`.
+  ## The POSIX runZsh harness uses `PATH=... MOCK_MODE=... zsh ...`.
+  not defined(windows) and shellUsable("zsh")
+
 proc outputLines(output: string): seq[string] =
   for line in output.strip.splitLines:
     if line.len > 0:
@@ -119,7 +124,7 @@ suite "zsh completion script":
   test "the script registers the completion function":
     let script = zshScript("app")
     check "#compdef app" in script
-    check "compdef _app_completion app" in script
+    check "compdef _app_completion 'app'" in script
     check "__complete" in script
     check "compadd" in script
     check "_files" in script
@@ -128,7 +133,11 @@ suite "zsh completion script":
   test "the function name is sanitized":
     let script = zshScript("my-app")
     check "_my_app_completion()" in script
-    check "compdef _my_app_completion my-app" in script
+    check "compdef _my_app_completion 'my-app'" in script
+    let spaced = zshScript("my app")
+    check "_my_app_completion()" in spaced
+    check "compdef _my_app_completion 'my app'" in spaced
+    check "#compdef my app" notin spaced
     check "_a_b_completion()" in zshScript("a b")
 
   test "zsh accepts the generated syntax":
@@ -138,7 +147,7 @@ suite "zsh completion script":
       check execCmd("zsh -n " & quoteShell(scriptPath)) == 0
 
   test "values and descriptions reach compadd":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let output = runZsh(tmp, scriptPath, "values", "app deploy --env ''", 4)
@@ -149,7 +158,7 @@ suite "zsh completion script":
       check not hasFileCall(output, "-/")
 
   test "a non-empty list without a file directive has no file fallback":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let output = runZsh(tmp, scriptPath, "plain", "app deploy --env ''", 4)
@@ -157,7 +166,7 @@ suite "zsh completion script":
       check not outputLines(output).anyIt(it.startsWith("FILES|"))
 
   test "--flag= is a full token and gets no file fallback":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let output = runZsh(tmp, scriptPath, "eq", "app deploy --env=de", 3)
@@ -166,7 +175,7 @@ suite "zsh completion script":
       check not outputLines(output).anyIt(it.startsWith("FILES|"))
 
   test "dirs, files and ext choose the right fallback":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let dirsOut = runZsh(tmp, scriptPath, "dirs", "app deploy ''", 3)
@@ -188,7 +197,7 @@ suite "zsh completion script":
       check "setopt localoptions extendedglob" in zshScript("app")
 
   test "an empty list falls back to files unless nofile is set":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let emptyOut = runZsh(tmp, scriptPath, "empty", "app deploy ''", 3)
@@ -198,7 +207,7 @@ suite "zsh completion script":
       check not nofileOut.contains("FILES|")
 
   test "error adds nothing":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let output = runZsh(tmp, scriptPath, "error", "app deploy --env ''", 4)
@@ -206,7 +215,7 @@ suite "zsh completion script":
       check not output.contains("FILES|")
 
   test "nospace and keeporder are applied":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let nospaceOut = runZsh(tmp, scriptPath, "nospace", "app deploy --x ''", 4)
@@ -224,7 +233,7 @@ suite "zsh completion script":
       check "nospace=1" in compaddLines(bothOut)[0]
 
   test "spaces and colons inside values survive parsing":
-    if not shellUsable("zsh"):
+    if not zshRuntimeUsable():
       skip()
     else:
       let output = runZsh(tmp, scriptPath, "mixed", "app deploy ''", 3)

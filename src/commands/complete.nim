@@ -184,6 +184,10 @@ proc firstNonFlag*(root: Command, tokens: seq[string]): Option[int] =
               return none(int)
             inc i
           break
+        if k + 1 < tok.len and tok[k + 1] == '=':
+          # Присоединённое значение (`-v=false`): флаг известен, потреблять больше нечего.
+          # Attached value (`-v=false`): the flag is known and consumes nothing else.
+          break
         inc k
       if unknown:
         return none(int)

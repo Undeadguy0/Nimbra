@@ -22,6 +22,7 @@ empty) printf -- ':\n' ;;
 error) printf -- ':error\n' ;;
 errorlist) printf -- 'dev\tdevelopment\nstage\tstaging\n:error,nospace\n' ;;
 spaces) printf -- 'foo bar\twith space\n:colon\tlooks like directive\n:\n' ;;
+args) shift; for a in "$@"; do printf 'ARG:%s\n' "$a"; done; printf ':\n' ;;
 *) printf -- ':\n' ;;
 esac
 """
@@ -208,3 +209,18 @@ suite "fish dynamic completion":
       check "foo bar\twith space" in lines
       check ":colon\tlooks like directive" in lines
       check values(lines) == @["foo bar", ":colon"]
+
+  test "escaped current token is unescaped for __complete":
+    if not fishUsable():
+      skip()
+    else:
+      let dir = createFixture("unescape")
+      defer:
+        removeFixture(dir)
+      let lines = fishReply(dir, "app foo\\ b", "args")
+      var args: seq[string] = @[]
+      for line in lines:
+        if line.startsWith("ARG:"):
+          args.add line[4 .. ^1]
+      check args.len > 0
+      check args[^1] == "foo b"

@@ -277,7 +277,7 @@ var env = envDev
 let app = newCommand("deploy", help = "deploy things")
 app.addFlag("env", env, short = some('e'), default = some(envDev),
             help = "target environment")
-app.setFlagCompletion("env", ["dev", "staging", "prod"])
+app.setFlagCompletion("env", ["dev", "prod"])
 
 let target = newCommand("target", help = "work with a target")
 target.setValidArgs(["web", "api", "worker"])
@@ -429,10 +429,10 @@ deploy completion fish > ~/.config/fish/completions/deploy.fish
 deploy completion pwsh | Out-String | Invoke-Expression
 
 # Nushell 0.116+ (autoload directory)
-deploy completion nu | save -f ~/.config/nushell/autoload/deploy.nu
+deploy completion nu | save -f ($nu.user-autoload-dirs | first | path join deploy.nu)
 ```
 
-Sources work too: `source <(deploy completion bash)`, `source <(deploy completion zsh)` after `compinit`, `deploy completion fish | source`, and `deploy completion nu | source`.
+Sources work too: `source <(deploy completion bash)`, `source <(deploy completion zsh)` after `compinit`, and `deploy completion fish | source`.
 
 Shell limits:
 
@@ -822,7 +822,7 @@ var env = envDev
 let app = newCommand("deploy", help = "deploy things")
 app.addFlag("env", env, short = some('e'), default = some(envDev),
             help = "target environment")
-app.setFlagCompletion("env", ["dev", "staging", "prod"])
+app.setFlagCompletion("env", ["dev", "prod"])
 
 let target = newCommand("target", help = "work with a target")
 target.setValidArgs(["web", "api", "worker"])
@@ -974,10 +974,10 @@ deploy completion fish > ~/.config/fish/completions/deploy.fish
 deploy completion pwsh | Out-String | Invoke-Expression
 
 # Nushell 0.116+ (каталог autoload)
-deploy completion nu | save -f ~/.config/nushell/autoload/deploy.nu
+deploy completion nu | save -f ($nu.user-autoload-dirs | first | path join deploy.nu)
 ```
 
-Работает и через source: `source <(deploy completion bash)`, `source <(deploy completion zsh)` после `compinit`, `deploy completion fish | source`, `deploy completion nu | source`.
+Работает и через source: `source <(deploy completion bash)`, `source <(deploy completion zsh)` после `compinit`, `deploy completion fish | source`.
 
 Ограничения оболочек:
 

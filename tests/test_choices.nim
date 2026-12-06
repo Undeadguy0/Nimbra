@@ -64,6 +64,7 @@ suite "choices":
     check splitWords("v2") == @["v2"]
     check splitWords("URL") == @["URL"]
     check splitWords("ABC") == @["ABC"]
+    check splitWords("ABc") == @["ABc"]
     check splitWords("aB") == @["a", "B"]
     check splitWords("__lead__x") == @["lead", "x"]
     check splitWords("") == newSeq[string]()

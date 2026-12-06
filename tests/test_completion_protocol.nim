@@ -6,6 +6,7 @@ import std/os
 import std/strutils
 import std/unittest
 import ../src/stdconv
+import ../src/pathutils
 import ../src/commands/command
 import ../src/commands/flag
 import ../src/commands/completion_types
@@ -754,3 +755,67 @@ suite "completion protocol: virtual completion":
     root.add completionCmd
     let r = completeForContext(root, @["completion", ""])
     check valueList(r) == @["hidden-own"]
+suite "completion protocol: children mixed with file/dir args":
+  test "visible child plus DirPath keeps filter, child, and no error":
+    let root = newCommand("app")
+    let run = newCommand("run", help = "run task")
+    root.add run
+    root.setValidArgs(DirPath)
+    let r = completeForContext(root, @[""])
+    check hasValue(r, "run")
+    check cdFilterDirs in r.directives
+    check cdNoFileComp notin r.directives
+    check cdError notin r.directives
+    check r.diagnostic.len == 0
+
+  test "visible child plus FilePath keeps filter, child, and no error":
+    let root = newCommand("app")
+    let run = newCommand("run", help = "run task")
+    root.add run
+    root.setValidArgs(FilePath)
+    let r = completeForContext(root, @[""])
+    check hasValue(r, "run")
+    check cdFilterFiles in r.directives
+    check cdNoFileComp notin r.directives
+    check cdError notin r.directives
+    check r.diagnostic.len == 0
+
+  test "visible child plus file-ext filter keeps filter, child, and no error":
+    let root = newCommand("app")
+    let run = newCommand("run", help = "run task")
+    root.add run
+    root.setValidArgs(["x"], directives = {cdFilterFileExt}, fileExts = ["rs"])
+    let r = completeForContext(root, @[""])
+    check hasValue(r, "run")
+    check hasValue(r, "x")
+    check cdFilterFileExt in r.directives
+    check r.fileExts == @["rs"]
+    check cdNoFileComp notin r.directives
+    check cdError notin r.directives
+    check r.diagnostic.len == 0
+
+  test "positional callback diagnostic is preserved":
+    let root = newCommand("app")
+    root.setValidArgsFunction(
+      proc(ctx: CompletionContext): CompletionResult =
+        CompletionResult(
+          items: @[],
+          directives: {cdError},
+          fileExts: @[],
+          diagnostic: "repository unavailable",
+        )
+    )
+    let r = completeForContext(root, @[""])
+    check r.items.len == 0
+    check r.directives == {cdError}
+    check r.diagnostic == "repository unavailable"
+
+  test "virtual completion does not descend into a real child named bash":
+    let root = newCommand("app")
+    let bash = newCommand("bash", help = "real bash command")
+    root.add bash
+    let top = completeForContext(root, @["completion", ""])
+    check valueList(top) == @["bash", "zsh", "fish", "pwsh", "nu"]
+    let nested = completeForContext(root, @["completion", "bash", ""])
+    check nested.items.len == 0
+    check nested.directives == {cdNoFileComp}

@@ -47,12 +47,15 @@ proc runBashCompletion(
     compPoint: int = -1,
     fnName: string = "_app_completion",
     workDir: string = "",
+    compWorbreaks: string = "",
 ): tuple[reply: seq[string], opts: seq[string]] =
   let pt = if compPoint < 0: compLine.len else: compPoint
   var probe = ""
   if workDir.len > 0:
     probe.add "cd " & quoteShell(workDir) & " || exit 1\n"
   probe.add "export PATH=" & quoteShell(binDir) & ":\"$PATH\"\n"
+  if compWorbreaks.len > 0:
+    probe.add "COMP_WORDBREAKS=" & quoteShell(compWorbreaks) & "\n"
   probe.add "_MOCK_COMPOPTS=()\n"
   probe.add "compopt() { _MOCK_COMPOPTS+=(\"$*\"); }\n"
   probe.add script & "\n"
@@ -146,15 +149,61 @@ fi
       check reply1 == @["dev", "stage"]
       check "-o default" notin opts1
 
-      # 2. --env=de -> filter leaves only --env=dev, no file fallback
+      # 2. --env=de -> filter leaves only dev (default COMP_WORDBREAKS includes '='),
+      # no file fallback. Полный кандидат сохраняется без '=' в COMP_WORDBREAKS
+      # (см. отдельный регрессионный тест).
+      # Default COMP_WORDBREAKS includes '=' so only the suffix is inserted;
+      # without '=' the full candidate is kept (see dedicated regression test).
       let (reply2, opts2) = runBashCompletion(script, tmpDir, "app deploy --env=de")
-      check reply2 == @["--env=dev"]
+      check reply2 == @["dev"]
       check "-o default" notin opts2
 
       # 3. --env=unknown -> empty COMPREPLY, still no default file fallback because cur has '='
       let (replyEqEmpty, optsEqEmpty) = runBashCompletion(script, tmpDir, "app deploy --env=zzz")
       check replyEqEmpty.len == 0
       check "-o default" notin optsEqEmpty
+
+  test "mock __complete: --flag= respects COMP_WORDBREAKS '=' handling":
+    if not bashUsable():
+      echo "SKIP: bash is not available"
+      skip()
+    else:
+      let tmpDir = getTempDir() / "nimbra_test_bash_eq_" & $getCurrentProcessId()
+      createDir(tmpDir)
+      defer:
+        removeDir(tmpDir)
+
+      let appPath = tmpDir / "app"
+      writeExecutable(appPath, """#!/usr/bin/env bash
+if [[ "$1" == "__complete" ]]; then
+  shift
+  last="${!#}"
+  if [[ "$last" == --env=* ]]; then
+    printf -- '--env=dev\tdevelopment\n'
+    printf -- '--env=stage\tstaging\n'
+    printf ':nofile\n'
+  else
+    printf 'dev\tdevelopment\n'
+    printf 'stage\tstaging\n'
+    printf ':nofile\n'
+  fi
+fi
+""")
+      let script = bashScript("app")
+
+      # COMP_WORDBREAKS содержит '=': readline заменяет только хвост после '='.
+      # COMP_WORDBREAKS contains '=': readline replaces only the suffix after '='.
+      let (replyEq, _) = runBashCompletion(
+        script, tmpDir, "app deploy --env=de",
+        compWorbreaks = " \t\n\"'><=;|&(:")
+      check replyEq == @["dev"]
+
+      # Без '=' в COMP_WORDBREAKS вставляется полный кандидат.
+      # Without '=' in COMP_WORDBREAKS the full candidate is inserted.
+      let (replyNoEq, _) = runBashCompletion(
+        script, tmpDir, "app deploy --env=de",
+        compWorbreaks = " \t\n\"'><;|&(:")
+      check replyNoEq == @["--env=dev"]
 
   test "mock __complete: :error directive":
     if not bashUsable():
@@ -251,6 +300,38 @@ printf ':\n'
       let (replyDef, optsDef) = runBashCompletion(script, binDir, "app ", workDir = workDir)
       check replyDef.len == 0
       check "-o default" in optsDef
+
+  test "mock __complete: default file fallback without compopt":
+    if not bashUsable():
+      echo "SKIP: bash is not available"
+      skip()
+    else:
+      let tmpDir = getTempDir() / "nimbra_test_bash_nocompopt_" & $getCurrentProcessId()
+      let binDir = tmpDir / "bin"
+      let workDir = tmpDir / "work"
+      createDir(binDir)
+      createDir(workDir)
+      writeFile(workDir / "alpha.txt", "")
+      defer:
+        removeDir(tmpDir)
+
+      let appPath = binDir / "app"
+      writeExecutable(appPath, """#!/usr/bin/env bash
+printf ':\n'
+""")
+      let script = bashScript("app")
+      let probe =
+        "cd " & quoteShell(workDir) & " || exit 1\n" &
+        "export PATH=" & quoteShell(binDir) & ":\"$PATH\"\n" &
+        "enable -n compopt\n" &
+        script & "\n" &
+        "COMP_LINE='app al'\n" &
+        "COMP_POINT=${#COMP_LINE}\n" &
+        "_app_completion\n" &
+        "for r in \"${COMPREPLY[@]}\"; do printf '%s\\n' \"$r\"; done\n"
+      let (output, code) = execCmdEx("bash --noprofile --norc -c " & quoteShell(probe))
+      check code == 0
+      check "alpha.txt" in outputLines(output)
 
   test "quote-aware splitter and command separators":
     if not bashUsable():

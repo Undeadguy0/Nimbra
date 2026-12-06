@@ -120,9 +120,13 @@ function global:__FN__ {
             $description = ''
         }
         if ($value.Length -eq 0) { continue }
-        # -like is case-insensitive: PowerShell does the prefix filtering.
-        if ($value -like "$wordToComplete*") {
-            $out += [System.Management.Automation.CompletionResult]::new($value, $value, 'ParameterValue', $description)
+        # Literal case-insensitive prefix: -like would treat [, ?, * as wildcards.
+        if ($value.StartsWith($wordToComplete, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $completionText = $value
+            if ($value -notmatch '^[A-Za-z0-9_\-./\\:=@+,%~]+$') {
+                $completionText = "'" + $value.Replace("'", "''") + "'"
+            }
+            $out += [System.Management.Automation.CompletionResult]::new($completionText, $value, 'ParameterValue', $description)
             $matchedValues += 1
         }
     }

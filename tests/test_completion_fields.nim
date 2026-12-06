@@ -2,6 +2,7 @@ import std/options
 import std/unittest
 import nimbra
 import nimbra/commands/flag
+import nimbra/choices
 
 type
   TestColor = enum
@@ -124,6 +125,12 @@ suite "command and flag completion fields":
       c.setFlagCompletion("verbose", ["true"])
     expect CliSettingError:
       c.setFlagCompletion("-v", ["true"])
+
+  test "clearFlagCompletion on a bool flag is a harmless no-op":
+    var verbose = false
+    let c = newCommand("app")
+    c.addFlag("verbose", verbose, short = some('v'))
+    c.clearFlagCompletion("verbose") # must not raise
 
   test "setFlagCompletion normalizes exts and requires them with cdFilterFileExt":
     var env = ""
@@ -292,3 +299,44 @@ suite "command and flag completion fields":
     let code = root.executeCode(@[])
     check code == 0
     check ran
+  test "root.setFlagCompletion updates persistent copy but not an independent same-named child flag":
+    # Persistent copy: root owns the flag, child received a copy.
+    # Persistent-копия: флаг принадлежит корню, ребёнок получил копию.
+    var rootEnv = ""
+    let root = newCommand("app")
+    root.addFlag("env", rootEnv, persistent = true)
+    let ownChild = newCommand("run")
+    root.add ownChild
+
+    root.setFlagCompletion("env", ["dev", "prod"])
+
+    let rootIdx = root.flagSet.findLong("env").get
+    let ownIdx = ownChild.flagSet.findLong("env").get
+    check root.flagSet[rootIdx].valueCompletions == @[
+      completion("dev"), completion("prod")
+    ]
+    check ownChild.flagSet[ownIdx].valueCompletions == @[
+      completion("dev"), completion("prod")
+    ]
+
+    # Independent same-named flag: different owner, must stay untouched.
+    # Независимый одноимённый флаг: другой владелец, менять нельзя.
+    var r2Env = ""
+    let root2 = newCommand("app2")
+    root2.addFlag("env", r2Env)
+    var cEnv = ""
+    let child2 = newCommand("run2")
+    child2.addFlag("env", cEnv)
+    root2.add child2
+    root2.setFlagCompletion("env", ["dev"])
+    let r2Idx = root2.flagSet.findLong("env").get
+    let c2Idx = child2.flagSet.findLong("env").get
+    check root2.flagSet[r2Idx].valueCompletions == @[completion("dev")]
+    check child2.flagSet[c2Idx].valueCompletions.len == 0
+
+  test "setValidArgs rejects invalid Literal lists at compile time":
+    type BadLit = Literal[@["a", "a"]]
+    let c = newCommand("app")
+    check not compiles(c.setValidArgs(BadLit))
+    check not compiles(c.setValidArgs(Option[BadLit]))
+    check not compiles(c.setValidArgs(seq[BadLit]))

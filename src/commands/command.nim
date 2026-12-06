@@ -286,7 +286,11 @@ proc setValidArgs*[T](c: Command, _: typedesc[T]) =
   ## значений, директив и расширений — ошибка компиляции.
   ## Automatic values of the type: an enum gives values, a path gives directives.
   ## A type with no values, directives, or extensions is a compile error.
-  mixin autoCompletions, autoDirectives, autoFileExts, hasStaticCompletion
+  mixin autoCompletions, autoDirectives, autoFileExts, hasStaticCompletion, literalProblem
+  when compiles(literalProblem(T)):
+    static:
+      let err = literalProblem(T)
+      doAssert err.len == 0, err
   when not hasStaticCompletion(T):
     {.error: "type has no static completion values, directives, or file extensions".}
   applyValidArgs(c, autoCompletions(T), autoDirectives(T), autoFileExts(T))
@@ -339,45 +343,62 @@ proc completionFlagIndex(c: Command, flag: string): int =
       return byShort.get
   raiseCli("unknown flag: --" & name, name)
 
+proc effectiveFlagOwner(node: Command, idx: int): int =
+  ## Id владельца persistent-копии: собственный флаг принадлежит узлу.
+  ## Owner id of a persistent copy: a node-owned flag belongs to the node.
+  let f = node.flags[idx]
+  if f.ownerId != 0: f.ownerId else: node.id
+
 proc setFlagCompletionSubtree(
     node: Command,
     canonical: string,
+    ownerId: int,
     values: seq[Completion],
     directives: CompletionDirectives,
     fileExts: seq[string],
 ) =
   let idx = node.flags.findLong(canonical)
-  if idx.isSome:
+  if idx.isSome and effectiveFlagOwner(node, idx.get) == ownerId:
     node.flags.setValueCompletion(idx.get, values, directives, fileExts)
   for child in node.subcommands:
-    setFlagCompletionSubtree(child, canonical, values, directives, fileExts)
+    setFlagCompletionSubtree(child, canonical, ownerId, values, directives, fileExts)
 
 proc setFlagCompletionFunctionSubtree(
     node: Command,
     canonical: string,
+    ownerId: int,
     fn: CompletionFunc,
     directives: CompletionDirectives,
 ) =
   let idx = node.flags.findLong(canonical)
-  if idx.isSome:
+  if idx.isSome and effectiveFlagOwner(node, idx.get) == ownerId:
     node.flags.setValueCompletion(idx.get, fn, directives)
   for child in node.subcommands:
-    setFlagCompletionFunctionSubtree(child, canonical, fn, directives)
+    setFlagCompletionFunctionSubtree(child, canonical, ownerId, fn, directives)
 
-proc clearFlagCompletionSubtree(node: Command, canonical: string) =
+proc clearFlagCompletionSubtree(node: Command, canonical: string, ownerId: int) =
   let idx = node.flags.findLong(canonical)
-  if idx.isSome:
+  if idx.isSome and effectiveFlagOwner(node, idx.get) == ownerId:
     node.flags.clearValueCompletion(idx.get)
   for child in node.subcommands:
-    clearFlagCompletionSubtree(child, canonical)
+    clearFlagCompletionSubtree(child, canonical, ownerId)
 
-proc resolveValueFlag(c: Command, flag: string): string =
-  ## Находит флаг и его каноническое имя; bool-флаг значения не принимает.
-  ## Finds the flag and its canonical name; a bool flag takes no value.
+proc resolveValueFlag(c: Command, flag: string): tuple[name: string, ownerId: int] =
+  ## Находит флаг, его каноническое имя и владельца persistent-копии.
+  ## Bool-флаг значения не принимает.
+  ## Finds the flag, its canonical name, and the persistent-copy owner.
+  ## A bool flag takes no value.
   let idx = completionFlagIndex(c, flag)
-  result = c.flags.longName(idx)
-  if not c.flags.takesValue(idx):
-    raiseCli("bool flag has no value completion", result)
+  let f = c.flags[idx]
+  if not f.takesValue:
+    raiseCli("bool flag has no value completion", f.name)
+  (name: f.name, ownerId: (if f.ownerId != 0: f.ownerId else: c.id))
+
+proc resolveCompletionFlag(c: Command, flag: string): tuple[name: string, ownerId: int] =
+  ## Как `resolveValueFlag`, но без запрета bool: очистка должна быть безопасным no-op.
+  ## Like `resolveValueFlag`, but without the bool guard: clearing must be a safe no-op.
+  let idx = completionFlagIndex(c, flag)
+  (name: c.flags[idx].name, ownerId: effectiveFlagOwner(c, idx))
 
 proc setFlagCompletion*(
     c: Command,
@@ -388,12 +409,14 @@ proc setFlagCompletion*(
 ) =
   ## Статические значения флага по строкам, для всей ветки persistent-копий.
   ## Static string values of the flag, for the whole persistent-copy subtree.
-  let canonical = resolveValueFlag(c, flag)
+  let target = resolveValueFlag(c, flag)
   var comps = newSeqOfCap[Completion](values.len)
   for v in values:
     comps.add completion(v)
   let spec = checkCompletionSpec(comps, directives, fileExts)
-  setFlagCompletionSubtree(c, canonical, spec.comps, spec.directives, spec.exts)
+  setFlagCompletionSubtree(
+    c, target.name, target.ownerId, spec.comps, spec.directives, spec.exts
+  )
 
 proc setFlagCompletion*(
     c: Command,
@@ -403,9 +426,11 @@ proc setFlagCompletion*(
     fileExts: openArray[string] = [],
 ) =
   ## Статические значения флага с описаниями. / Static values with descriptions.
-  let canonical = resolveValueFlag(c, flag)
+  let target = resolveValueFlag(c, flag)
   let spec = checkCompletionSpec(values, directives, fileExts)
-  setFlagCompletionSubtree(c, canonical, spec.comps, spec.directives, spec.exts)
+  setFlagCompletionSubtree(
+    c, target.name, target.ownerId, spec.comps, spec.directives, spec.exts
+  )
 
 proc setFlagCompletion*(
     c: Command,
@@ -414,21 +439,23 @@ proc setFlagCompletion*(
 ) =
   ## Функция со списком: `{cdNoFileComp}`, директивы задать нельзя.
   ## A list-returning function: `{cdNoFileComp}`, directives cannot be set.
-  let canonical = resolveValueFlag(c, flag)
+  let target = resolveValueFlag(c, flag)
   let wrapped: CompletionFunc = proc(ctx: CompletionContext): CompletionResult =
     completionResult(fn(ctx), {cdNoFileComp})
-  setFlagCompletionFunctionSubtree(c, canonical, wrapped, {cdNoFileComp})
+  setFlagCompletionFunctionSubtree(
+    c, target.name, target.ownerId, wrapped, {cdNoFileComp}
+  )
 
 proc setFlagCompletion*(c: Command, flag: string, fn: CompletionFunc) =
   ## Полная функция дополнения значения. / Full value completion function.
-  let canonical = resolveValueFlag(c, flag)
-  setFlagCompletionFunctionSubtree(c, canonical, fn, {})
+  let target = resolveValueFlag(c, flag)
+  setFlagCompletionFunctionSubtree(c, target.name, target.ownerId, fn, {})
 
 proc clearFlagCompletion*(c: Command, flag: string) =
   ## Очищает всё, включая директивы и расширения, во всей ветке копий.
   ## Clears everything, including directives and extensions, in the whole copy subtree.
-  let idx = completionFlagIndex(c, flag)
-  clearFlagCompletionSubtree(c, c.flags.longName(idx))
+  let target = resolveCompletionFlag(c, flag)
+  clearFlagCompletionSubtree(c, target.name, target.ownerId)
 
 template declareHook(setName, field: untyped) =
   proc setName*(c: Command, body: Handler) =
