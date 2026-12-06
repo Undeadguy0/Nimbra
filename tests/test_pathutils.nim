@@ -9,7 +9,9 @@ suite "pathutils":
   setup:
     let
       oldDir = os.getCurrentDir()
-      tmp = createTempDir("nimbra_", "_paths")
+      # The temp dir may sit behind a symlink (for example /var on macOS),
+      # while relative paths resolve through the physical current directory.
+      tmp = createTempDir("nimbra_", "_paths").expandFilename
     createDir(tmp / "sub")
     writeFile(tmp / "file.txt", "x")
     createSymlink(tmp / "file.txt", tmp / "link")

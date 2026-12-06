@@ -90,6 +90,22 @@ proc syntaxOk(shell, file: string): bool =
   of "nu": execCmd("nu -c " & quoteShell("source " & file)) == 0
   else: false
 
+proc shellUsable(name: string): bool =
+  ## `findExe` can return a launcher that does not work: Windows ships a WSL
+  ## stub for bash, and WSL may have no distribution installed.
+  if findExe(name).len == 0:
+    return false
+  let probe =
+    case name
+    of "bash": "bash --noprofile --norc -c " & quoteShell("exit 0")
+    of "zsh": "zsh -f -c " & quoteShell("exit 0")
+    of "fish": "fish --no-config -c " & quoteShell("exit 0")
+    of "pwsh": "pwsh -NoProfile -Command " & quoteShell("exit 0")
+    of "nu": "nu -c " & quoteShell("exit 0")
+    else: return false
+  let (_, code) = execCmdEx(probe)
+  code == 0
+
 suite "completion":
   test "bash lists the root, commands, aliases and flags":
     let script = sample().completionScript(shBash)
@@ -153,7 +169,7 @@ suite "completion":
     let bash = root.completionScript(shBash)
     let file = getTempDir() / "nimbra-completion-quote.bash"
     writeFile(file, bash)
-    if findExe("bash").len > 0:
+    if shellUsable("bash"):
       check execCmd("bash -n " & quoteShell(file)) == 0
 
   test "two calls return the same script":
@@ -165,7 +181,7 @@ suite "completion":
     let file = getTempDir() / "nimbra-completion-register.zsh"
     let script = sample().completionScript(shZsh)
     check "#compdef app" in script
-    if findExe("zsh").len == 0:
+    if not shellUsable("zsh"):
       skip()
     else:
       writeFile(file, script)
@@ -181,7 +197,7 @@ suite "completion":
     let file = getTempDir() / "nimbra-completion-app.nu"
     let script = sample().completionScript(shNushell)
     check "--config=" notin script
-    if findExe("nu").len == 0:
+    if not shellUsable("nu"):
       skip()
     else:
       writeFile(file, script)
@@ -219,7 +235,7 @@ suite "completion":
       ("bash", shBash), ("zsh", shZsh), ("fish", shFish), ("pwsh", shPwsh), ("nu", shNushell),
     ]
     for (name, shell) in shells:
-      if findExe(name).len == 0:
+      if not shellUsable(name):
         continue
       let file = getTempDir() / ("nimbra-completion-" & name)
       writeFile(file, scriptOf.completionScript(shell))
@@ -227,7 +243,7 @@ suite "completion":
 
 suite "contextual completion":
   test "bash follows the command and a flag value":
-    if findExe("bash").len == 0:
+    if not shellUsable("bash"):
       skip()
     else:
       let script = sample().completionScript(shBash)
@@ -263,7 +279,7 @@ suite "contextual completion":
       check bashReply(script, "app serve -- \"\"", 3).len == 0
 
   test "zsh follows the command and a flag value":
-    if findExe("zsh").len == 0:
+    if not shellUsable("zsh"):
       skip()
     else:
       let script = sample().completionScript(shZsh)
@@ -286,7 +302,7 @@ suite "contextual completion":
       check zshReply(script, "app serve -- \"\"", 4).len == 0
 
   test "fish complete -C follows the command":
-    if findExe("fish").len == 0:
+    if not shellUsable("fish"):
       skip()
     else:
       let script = sample().completionScript(shFish)
@@ -318,7 +334,7 @@ suite "contextual completion":
     check "'/serve'" in script
     check "'--port'" in script
     check "'--verbose'" in script
-    if findExe("pwsh").len == 0:
+    if not shellUsable("pwsh"):
       skip()
     else:
       let file = getTempDir() / "nimbra-completion-context.ps1"
