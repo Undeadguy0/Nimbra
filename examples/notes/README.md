@@ -67,5 +67,6 @@ note not found: 999
 
 ## Docs
 
-See the main README sections on flags, persistent flags, list flags, and
-`changed()` (`README.md`, "Parsing rules" / "Which flags were set" / "Errors").
+See [Notes: flags in practice](../../docs/guide/notes.md),
+[Parsing rules](../../docs/guide/parsing.md), and
+[Error handling](../../docs/guide/error-handling.md).

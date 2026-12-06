@@ -30,5 +30,4 @@ nim c --path:src examples/hooks_async/src/hooks_async.nim
 
 ## Docs
 
-- Main README section: "Hook order" and "Async handlers" (`README.md`, lines 223-256).
-- Future guide page: `docs/guide/hooks-and-async.md` (reference; docs page may be added later).
+- [Hooks and async](../../docs/guide/hooks-and-async.md).

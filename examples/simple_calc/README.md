@@ -60,4 +60,4 @@ Flags:
 
 ## Docs
 
-- `docs/guide/` (guide pages planned) and the "Cligen-like: `defineCommand`" section in the main `README.md`.
+- [Declarative commands](../../docs/guide/define-command.md).

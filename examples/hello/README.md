@@ -49,4 +49,4 @@ Flags:
 - `argLimit = atMost(1)` makes the name optional while rejecting extra positionals before the handler runs.
 - `setRun` owns the default (`world`) because "no argument" is a valid user choice, not missing parsed data.
 
-Docs: see the main README "Flags" and "Arguments / argLimit" sections (`README.md`); a dedicated guide page can live under `docs/guide/` later.
+Docs: [Hello, world](../../docs/guide/hello.md) and [Commands and flags](../../docs/guide/commands.md).

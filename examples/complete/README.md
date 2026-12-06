@@ -62,4 +62,4 @@ worker	background worker
 - The `--workdir` completion returns `completionResult(..., directives = {cdFilterDirs})` — a directive from `completion_types.nim` that tells the shell to complete directories.
 - `__complete` is the machine protocol (shells call it on TAB). `completion bash` prints the human-installable script that invokes `__complete`.
 
-Docs: see the "Dynamic completion" section in the main README.
+Docs: [Completion](../../docs/guide/completion.md).

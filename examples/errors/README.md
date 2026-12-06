@@ -69,4 +69,4 @@ $ echo $?
 - The `try` handler uses `tryExecute`/`tryExecuteCode` to inspect `CliError` and handler codes as values; no `quit` happens there.
 - `main` ends with `executeOrQuit()` only. That is the single boundary that prints CLI errors and exits with the chosen code.
 
-Docs: see `docs/guide/error-handling.md` (planned) and the "Errors" section in the main `README.md`.
+Docs: [Error handling](../../docs/guide/error-handling.md).

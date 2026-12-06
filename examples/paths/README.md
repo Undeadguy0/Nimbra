@@ -68,4 +68,5 @@ Windows symlink caveat: `SymPath` validates symlinks, but creating symlinks on W
 
 ## Docs
 
-See the main README section "Path flag types" (`README.md`) for the full path-type reference. Future guide page: `docs/guide/path-flags.md`.
+See [Path flags](../../docs/guide/path-flags.md) for the full path-type
+reference.

@@ -70,4 +70,5 @@ Error: config file is invalid: examples/config/bad.json (examples/config/bad.jso
 - The pre-scan/load happens before the command tree exists, so there is no `executeOrQuit()` boundary yet; the example reports the config error itself and exits with code 1.
 - `serve` prints effective values, making the precedence visible: built-in defaults < config file < explicit CLI flags.
 
-Docs: see the main README section "Which flags were set" / flag registration semantics (`README.md`, lines around 150-210) and `src/commands/command.nim` (`addFlag`).
+Docs: [Configuration pattern](../../docs/guide/config-pattern.md) and
+[Commands and flags](../../docs/guide/commands.md).
