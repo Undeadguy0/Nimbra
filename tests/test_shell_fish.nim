@@ -20,6 +20,7 @@ files) printf -- ':files\n' ;;
 ext) printf -- ':ext=rs,ts\n' ;;
 empty) printf -- ':\n' ;;
 error) printf -- ':error\n' ;;
+errorlist) printf -- 'dev\tdevelopment\nstage\tstaging\n:error,nospace\n' ;;
 spaces) printf -- 'foo bar\twith space\n:colon\tlooks like directive\n:\n' ;;
 *) printf -- ':\n' ;;
 esac
@@ -160,6 +161,15 @@ suite "fish dynamic completion":
       defer:
         removeFixture(dir)
       check fishReply(dir, "app deploy --env ", "error").len == 0
+
+  test "error inside a directive list still prints nothing":
+    if not fishUsable():
+      skip()
+    else:
+      let dir = createFixture("errorlist")
+      defer:
+        removeFixture(dir)
+      check fishReply(dir, "app deploy --env ", "errorlist").len == 0
 
   test "dirs and ext add their own fallbacks":
     if not fishUsable():
