@@ -13,7 +13,7 @@
 ## lives in `Parsed`.
 ##
 ## Время жизни переменной
-## ----------------------
+## --------------------------------------------------
 ##
 ## `addFlag` запоминает адрес `output`, а не копию. Переменная обязана
 ## жить, пока команда может разбираться: до последнего `parse` / `execute`
@@ -23,7 +23,7 @@
 ## указатель: после возврата запись идёт в чужую память.
 ##
 ## Variable lifetime
-## -----------------
+## ------------------
 ##
 ## `addFlag` stores the address of `output`, not a copy. The variable must
 ## stay alive for as long as the command can be parsed: until the last
