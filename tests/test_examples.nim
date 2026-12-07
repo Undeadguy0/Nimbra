@@ -3,9 +3,9 @@
 
 import std/os
 import std/osproc
-import std/streams
 import std/strutils
 import std/unittest
+import processutils
 
 const
   root = currentSourcePath().parentDir.parentDir
@@ -41,8 +41,8 @@ proc buildExample(name: string): string =
 
 proc run(bin: string, args: openArray[string]): tuple[stdout, stderr: string, code: int] =
   let p = startProcess(bin, args = args, options = {})
-  let o = p.outputStream.readAll()
-  let e = p.errorStream.readAll()
+  let o = drain(p.outputStream)
+  let e = drain(p.errorStream)
   let c = p.waitForExit()
   p.close()
   (o, e, c)
