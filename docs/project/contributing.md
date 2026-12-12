@@ -65,4 +65,5 @@ the surrounding file.
 
 - [Repository layout](structure.md).
 - [Roadmap](roadmap.md).
+- [Publishing to Nimble](publishing.md).
 - [Documentation index](../README.md).
