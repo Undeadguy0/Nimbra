@@ -38,6 +38,8 @@ declare a command: explicitly with `newCommand`, or declaratively with the
 - [Repository layout](project/structure.md) — modules, tests, examples, and CI.
 - [Roadmap](project/roadmap.md) — what is done and what is planned.
 - [Contributing](project/contributing.md) — build, test, and documentation rules.
+- [Publishing to Nimble](project/publishing.md) — the registry entry, release
+  tagging, and the submission steps.
 
 ## See also
 
