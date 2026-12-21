@@ -2,7 +2,7 @@ import std/os
 
 # Package
 
-version = "0.5.0"
+version = "1.0.0"
 author = "Undeadguy"
 description = "A CLI framework inspired by Go-Cobra"
 license = "MIT"
